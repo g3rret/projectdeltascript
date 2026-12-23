@@ -1,7 +1,10 @@
 -- degrade/script.lua
 -- Luau / Roblox Client (x64, UNC / Potassium / Wave / Solara compatible)
--- Rust-style survival instrumentation: Smart Wall-Phase Noclip, Sleeper-aware Overlay,
--- Anti-overlap World Cache, Skeleton + Corner Box Renderer, Tweened UI
+-- Rust-style survival instrumentation:
+--   - Fixed LayoutOrder UI (clean sections, tweened controls, keybind pickers, status HUD)
+--   - Through-Wall Loot & Extended Prompt Reach (bypasses RequiresLineOfSight + MaxActivationDistance)
+--   - Smart Wall/Door Phase Noclip + One-Tap Wall Blink (B) + CFrame Glide
+--   - Sleeper-aware Overlay, Corner Boxes, Skeleton, Anti-Overlap World Labels
 
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -41,8 +44,6 @@ local Env = {
     WriteFile = typeof(writefile) == "function" and writefile or nil,
     ReadFile = typeof(readfile) == "function" and readfile or nil,
     IsFile = typeof(isfile) == "function" and isfile or nil,
-    ListFiles = typeof(listfiles) == "function" and listfiles or nil,
-    DelFile = typeof(delfile) == "function" and delfile or nil,
     MakeFolder = typeof(makefolder) == "function" and makefolder or nil,
     IsFolder = typeof(isfolder) == "function" and isfolder or nil,
     HasDrawing = typeof(Drawing) == "table" or typeof(Drawing) == "function",
@@ -70,7 +71,7 @@ local Config = {
         Sidebar = Color3.fromRGB(14, 15, 20),
         Panel = Color3.fromRGB(18, 20, 26),
         Card = Color3.fromRGB(24, 27, 35),
-        CardHover = Color3.fromRGB(30, 34, 44),
+        CardHover = Color3.fromRGB(31, 35, 45),
         Border = Color3.fromRGB(44, 48, 60),
         Text = Color3.fromRGB(240, 242, 247),
         SubText = Color3.fromRGB(148, 154, 168),
@@ -143,9 +144,12 @@ local Config = {
         ExtractESP = false,
         ExtractColor = Color3.fromRGB(88, 188, 255),
         DeclutterLabels = true,
+        ThroughWallLoot = true,
+        InteractRange = 35,
         InstantInteract = false,
         AutoLoot = false,
-        AutoLootRange = 14,
+        AutoLootRange = 22,
+        LootNearestKey = Enum.KeyCode.X,
         Fullbright = false,
         NoFog = false,
         CustomFOV = false,
@@ -157,8 +161,10 @@ local Config = {
     Movement = {
         Noclip = false,
         NoclipKey = Enum.KeyCode.V,
-        NoclipMode = "SmartPhase", -- "SmartPhase" | "Full" | "CFrameStep"
-        GhostWalls = true, -- slightly fades phased walls so you see what you walk through
+        NoclipMode = "SmartPhase", -- "SmartPhase" | "CFrameGlide" | "Full"
+        GhostWalls = true,
+        BlinkKey = Enum.KeyCode.B,
+        BlinkDistance = 8,
         Fly = false,
         FlyKey = Enum.KeyCode.F,
         FlySpeed = 52,
@@ -194,11 +200,11 @@ local Runtime = {
         World = {},
     },
     Highlights = {},
-    EntityCache = {}, -- [Model] = { Kind = "Player"|"NPC"|"Sleeper", Player, Humanoid, Root, Head }
-    WorldCache = {},  -- [Instance] = { Kind = "Loot"|"Ore"|"Extract", Part, Name }
-    PromptCache = {}, -- [ProximityPrompt] = { OrigHold }
-    PhasedParts = {}, -- [BasePart] = { CanCollide = bool, LocalTransparencyModifier = number }
-    NoclipCharRestore = {}, -- [BasePart] = bool
+    EntityCache = {},
+    WorldCache = {},
+    PromptCache = {}, -- [ProximityPrompt] = { OrigHold, OrigDist, OrigLOS, IsDoor }
+    PhasedParts = {}, -- [BasePart] = { CanCollide, LocalTransparencyModifier }
+    NoclipCharRestore = {},
     LightingBackup = {
         Brightness = Lighting.Brightness,
         ClockTime = Lighting.ClockTime,
@@ -235,12 +241,11 @@ end
 
 local function keyToString(key)
     if not key then return "None" end
-    local s = tostring(key)
-    return s:gsub("Enum%.KeyCode%.", ""):gsub("Enum%.UserInputType%.", "")
+    return tostring(key):gsub("Enum%.KeyCode%.", ""):gsub("Enum%.UserInputType%.", "")
 end
 
 -- ============================================================================
--- ENTITY & WORLD DISCOVERY (SLEEPER-AWARE, ANTI-JUNK LOOT FILTER)
+-- ENTITY & WORLD DISCOVERY
 -- ============================================================================
 local function isPlayerModel(model)
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -257,6 +262,17 @@ local function isSleeperName(name)
         or string.find(lower, "sleeper", 1, true) ~= nil
 end
 
+local VEHICLE_NAMES = { "rowboat", "boat", "rhib", "minicopter", "heli", "horse", "car", "sedan", "turret" }
+local function isVehicleName(name)
+    local lower = string.lower(name)
+    for _, v in ipairs(VEHICLE_NAMES) do
+        if lower == v or string.find(lower, v, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function tryRegisterEntity(model)
     if Runtime.Unloaded or not model or not model:IsA("Model") then return end
     if model == LocalPlayer.Character then return end
@@ -267,6 +283,8 @@ local function tryRegisterEntity(model)
     if not hum or not root then return end
 
     local isPlr, plr = isPlayerModel(model)
+    if not isPlr and isVehicleName(model.Name) then return end
+
     local kind = "NPC"
     if isPlr then
         kind = "Player"
@@ -304,7 +322,6 @@ local function unregisterEntity(model)
     end
 end
 
--- Clean container / loot / ore / extract classifier (filters out sub-parts like Lid, Handle, Kit_Wood_2, T:0,...)
 local JUNK_SUBPARTS = {
     "lid", "handle", "hinge", "latch", "lock", "door", "kit_", "t:", "mesh", "part", "union", "wedge", "corner", "trim", "plank"
 }
@@ -348,7 +365,6 @@ local function getAttachPart(inst)
     return nil
 end
 
--- Walk up from a ProximityPrompt to find the meaningful container Model (not "Lid" or "Handle")
 local function resolvePromptContainer(prompt)
     local cur = prompt.Parent
     local bestModel = nil
@@ -369,14 +385,41 @@ local function resolvePromptContainer(prompt)
     return bestModel
 end
 
+local function isDoorPrompt(prompt)
+    local action = string.lower(prompt.ActionText or "")
+    local obj = string.lower(prompt.ObjectText or "")
+    local name = string.lower(prompt.Name or "")
+    return string.find(action, "door", 1, true) ~= nil
+        or string.find(obj, "locked", 1, true) ~= nil
+        or string.find(name, "door", 1, true) ~= nil
+end
+
+local function applyPromptSettings(prompt, meta)
+    if not prompt or not prompt.Parent then return end
+    pcall(function()
+        prompt.HoldDuration = Config.World.InstantInteract and 0 or meta.OrigHold
+        if Config.World.ThroughWallLoot then
+            prompt.RequiresLineOfSight = false
+            prompt.MaxActivationDistance = math.max(meta.OrigDist, Config.World.InteractRange)
+        else
+            prompt.RequiresLineOfSight = meta.OrigLOS
+            prompt.MaxActivationDistance = meta.OrigDist
+        end
+    end)
+end
+
 local function tryRegisterWorld(inst)
     if Runtime.Unloaded or not inst then return end
     if inst:IsA("ProximityPrompt") then
         if not Runtime.PromptCache[inst] then
-            Runtime.PromptCache[inst] = { OrigHold = inst.HoldDuration }
-            if Config.World.InstantInteract then
-                pcall(function() inst.HoldDuration = 0 end)
-            end
+            local meta = {
+                OrigHold = inst.HoldDuration,
+                OrigDist = inst.MaxActivationDistance,
+                OrigLOS = inst.RequiresLineOfSight,
+                IsDoor = isDoorPrompt(inst),
+            }
+            Runtime.PromptCache[inst] = meta
+            applyPromptSettings(inst, meta)
         end
         local container = resolvePromptContainer(inst)
         if container and not Runtime.WorldCache[container] and not Runtime.EntityCache[container] then
@@ -413,9 +456,7 @@ end
 
 local function setupPlayerListeners(plr)
     if plr == LocalPlayer then return end
-    if plr.Character then
-        task.defer(tryRegisterEntity, plr.Character)
-    end
+    if plr.Character then task.defer(tryRegisterEntity, plr.Character) end
     connect(plr.CharacterAdded, function(char)
         task.wait(0.2)
         tryRegisterEntity(char)
@@ -462,7 +503,7 @@ connect(Workspace.DescendantRemoving, function(desc)
 end)
 
 -- ============================================================================
--- TARGET QUERIES & SMART NOCLIP ENGINE
+-- TARGET QUERIES & IMPROVED NOCLIP / DOOR-PHASE / BLINK
 -- ============================================================================
 local function isTeammate(ent)
     if not ent.IsPlayer or not ent.Player then return false end
@@ -533,7 +574,6 @@ local function getHeldWeaponName(model)
     return tool and tool.Name or ""
 end
 
--- Smart Wall-Phase & Noclip restoration
 local function restorePhasedParts()
     for part, saved in pairs(Runtime.PhasedParts) do
         if part and part.Parent then
@@ -559,11 +599,11 @@ local phaseRayParams = RaycastParams.new()
 phaseRayParams.FilterType = Enum.RaycastFilterType.Exclude
 phaseRayParams.IgnoreWater = true
 
-local function isTerrainOrFloor(hitResult, rootPos)
-    local inst = hitResult.Instance
-    if not inst or inst:IsA("Terrain") then return true end
-    -- Keep flat ground/floors directly beneath feet solid in SmartPhase
-    if hitResult.Normal.Y > 0.72 and hitResult.Position.Y < (rootPos.Y - 1.5) then
+local function isFloorPart(part, rootPos)
+    if not part or part:IsA("Terrain") then return true end
+    -- Flat wide slabs under feet are floors/foundations; vertical/tall parts are walls/doors
+    local topY = part.Position.Y + (part.Size.Y * 0.5)
+    if part.Size.Y < 2.2 and topY <= (rootPos.Y - 1.2) and (part.Size.X > 4 or part.Size.Z > 4) then
         return true
     end
     return false
@@ -579,11 +619,21 @@ local function phasePart(part)
     end
     part.CanCollide = false
     if Config.Movement.GhostWalls then
-        part.LocalTransparencyModifier = math.max(part.LocalTransparencyModifier, 0.45)
+        part.LocalTransparencyModifier = math.max(part.LocalTransparencyModifier, 0.5)
     end
 end
 
--- Run Noclip on Stepped (right before physics solver!)
+local function blinkThroughWall()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root or not Camera then return end
+    local look = Vector3.new(Camera.CFrame.LookVector.X, 0, Camera.CFrame.LookVector.Z)
+    if look.Magnitude < 0.05 then return end
+    look = look.Unit
+    root.CFrame = root.CFrame + (look * Config.Movement.BlinkDistance)
+end
+
+-- Stepped runs right before physics solver
 connect(RunService.Stepped, function()
     if Runtime.Unloaded then return end
     local char = LocalPlayer.Character
@@ -596,7 +646,7 @@ connect(RunService.Stepped, function()
         return
     end
 
-    if Config.Movement.NoclipMode == "Full" then
+    if Config.Movement.NoclipMode == "Full" or Config.Movement.NoclipMode == "CFrameGlide" then
         restorePhasedParts()
         for _, part in ipairs(char:GetDescendants()) do
             if part:IsA("BasePart") then
@@ -606,8 +656,19 @@ connect(RunService.Stepped, function()
                 part.CanCollide = false
             end
         end
-        -- Floor support if not flying so you don't plummet endlessly unless holding Ctrl
-        if not Config.Movement.Fly and hum then
+
+        if Config.Movement.NoclipMode == "CFrameGlide" and hum and Camera then
+            -- Smooth CFrame glide avoids physics pushback on doors & walls
+            local moveDir = hum.MoveDirection
+            local vY = 0
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vY = 0.45
+            elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then vY = -0.45 end
+            root.AssemblyLinearVelocity = Vector3.zero
+            if moveDir.Magnitude > 0.05 or vY ~= 0 then
+                local speed = (Config.Movement.SpeedEnabled and Config.Movement.WalkSpeed or 20) / 60
+                root.CFrame = root.CFrame + (moveDir * speed) + Vector3.new(0, vY, 0)
+            end
+        elseif not Config.Movement.Fly and hum then
             phaseRayParams.FilterDescendantsInstances = { char }
             local down = Workspace:Raycast(root.Position, Vector3.new(0, -6, 0), phaseRayParams)
             if down and not UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
@@ -620,60 +681,33 @@ connect(RunService.Stepped, function()
         return
     end
 
-    -- SmartPhase / CFrameStep: Phase through any player-placed buildings, walls, doors, rocks
+    -- SmartPhase: phases all wall + door descendants in an 8x7x8 box around player
     restoreNoclipCharacter()
     phaseRayParams.FilterDescendantsInstances = { char, Camera }
 
-    local moveDir = hum and hum.MoveDirection or Vector3.zero
-    local lookFlat = Camera and Vector3.new(Camera.CFrame.LookVector.X, 0, Camera.CFrame.LookVector.Z) or Vector3.new(0, 0, -1)
-    if lookFlat.Magnitude > 0.01 then lookFlat = lookFlat.Unit end
-
-    local checkDirs = {}
-    if moveDir.Magnitude > 0.05 then
-        table.insert(checkDirs, moveDir.Unit)
-    end
-    table.insert(checkDirs, lookFlat)
-    table.insert(checkDirs, -lookFlat)
-    table.insert(checkDirs, Camera and Camera.CFrame.RightVector or Vector3.xAxis)
-    table.insert(checkDirs, Camera and -Camera.CFrame.RightVector or -Vector3.xAxis)
-
     local stillTouching = {}
-    local heights = { -1.2, 0.2, 1.6 }
-    for _, h in ipairs(heights) do
-        local origin = root.Position + Vector3.new(0, h, 0)
-        for _, dir in ipairs(checkDirs) do
-            local hit = Workspace:Raycast(origin, dir * 6.5, phaseRayParams)
-            if hit and hit.Instance and not isTerrainOrFloor(hit, root.Position) then
-                stillTouching[hit.Instance] = true
-                phasePart(hit.Instance)
-                -- Also phase sibling parts of a door/wall model if close
-                if hit.Instance.Parent and hit.Instance.Parent:IsA("Model") and hit.Instance.Parent ~= Workspace then
-                    for _, sib in ipairs(hit.Instance.Parent:GetChildren()) do
-                        if sib:IsA("BasePart") and (sib.Position - root.Position).Magnitude < 10 then
-                            stillTouching[sib] = true
-                            phasePart(sib)
-                        end
+    local overlapParams = OverlapParams.new()
+    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+    overlapParams.FilterDescendantsInstances = { char }
+
+    local nearby = Workspace:GetPartBoundsInBox(root.CFrame, Vector3.new(8.5, 7.5, 8.5), overlapParams)
+    for _, part in ipairs(nearby) do
+        if part:IsA("BasePart") and not isFloorPart(part, root.Position) then
+            stillTouching[part] = true
+            phasePart(part)
+            -- Phase entire door/wall model descendants so hinges/frames/panels all open cleanly
+            local parentModel = part:FindFirstAncestorOfClass("Model")
+            if parentModel and parentModel ~= Workspace and (parentModel:GetPivot().Position - root.Position).Magnitude < 14 then
+                for _, desc in ipairs(parentModel:GetDescendants()) do
+                    if desc:IsA("BasePart") and not isFloorPart(desc, root.Position) then
+                        stillTouching[desc] = true
+                        phasePart(desc)
                     end
                 end
             end
         end
     end
 
-    -- OverlapBox around character torso/head to keep currently intersected walls phased
-    local overlapParams = OverlapParams.new()
-    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-    overlapParams.FilterDescendantsInstances = { char }
-    local nearby = Workspace:GetPartBoundsInBox(root.CFrame, Vector3.new(5.5, 5.5, 5.5), overlapParams)
-    for _, part in ipairs(nearby) do
-        if part:IsA("BasePart") and not part:IsA("Terrain") then
-            if part.Position.Y > (root.Position.Y - 2.2) or part.Size.Y > 3.5 then
-                stillTouching[part] = true
-                phasePart(part)
-            end
-        end
-    end
-
-    -- Restore parts we have walked past
     for part, saved in pairs(Runtime.PhasedParts) do
         if not stillTouching[part] then
             if part and part.Parent then
@@ -684,11 +718,6 @@ connect(RunService.Stepped, function()
             end
             Runtime.PhasedParts[part] = nil
         end
-    end
-
-    -- Optional CFrameStep assist if pressing into a wall
-    if Config.Movement.NoclipMode == "CFrameStep" and moveDir.Magnitude > 0.05 then
-        root.CFrame = root.CFrame + (moveDir.Unit * 0.35)
     end
 end)
 
@@ -850,7 +879,7 @@ local function applyWeaponMods()
 end
 
 -- ============================================================================
--- VISUALS RENDERER (CORNER BOXES, SKELETON, ANTI-OVERLAP WORLD)
+-- VISUALS RENDERER
 -- ============================================================================
 local SKELETON_LINKS = {
     { "Head", "UpperTorso" },
@@ -1145,7 +1174,7 @@ local function updateWorldVisuals()
                     local yPos = sp.Y
                     if Config.World.DeclutterLabels then
                         for _, prev in ipairs(placedScreenPts) do
-                            if math.abs(prev.X - sp.X) < 75 and math.abs(prev.Y - yPos) < 13 then
+                            if math.abs(prev.X - sp.X) < 82 and math.abs(prev.Y - yPos) < 13 then
                                 yPos = prev.Y - 14
                             end
                         end
@@ -1168,8 +1197,34 @@ local function updateWorldVisuals()
 end
 
 -- ============================================================================
--- MOVEMENT & ENVIRONMENT
+-- MOVEMENT, THROUGH-WALL LOOT & ENVIRONMENT
 -- ============================================================================
+local function lootNearestPrompt()
+    if not Env.FirePrompt then return false end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return false end
+
+    local bestPrompt, bestDist = nil, Config.World.InteractRange
+    for prompt, meta in pairs(Runtime.PromptCache) do
+        if prompt.Parent and prompt.Enabled and not meta.IsDoor then
+            local part = getAttachPart(prompt.Parent)
+            if part then
+                local d = (part.Position - root.Position).Magnitude
+                if d <= bestDist then
+                    bestDist = d
+                    bestPrompt = prompt
+                end
+            end
+        end
+    end
+    if bestPrompt then
+        pcall(Env.FirePrompt, bestPrompt)
+        return true
+    end
+    return false
+end
+
 local function updateMovementAndWorld()
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1219,10 +1274,10 @@ local function updateMovementAndWorld()
         Camera.FieldOfView = Config.World.CameraFOV
     end
 
-    if Config.World.AutoLoot and Env.FirePrompt and root and (os.clock() - Runtime.LastLootTick > 0.2) then
+    if Config.World.AutoLoot and Env.FirePrompt and root and (os.clock() - Runtime.LastLootTick > 0.22) then
         Runtime.LastLootTick = os.clock()
-        for prompt, _ in pairs(Runtime.PromptCache) do
-            if prompt.Parent and prompt.Enabled then
+        for prompt, meta in pairs(Runtime.PromptCache) do
+            if prompt.Parent and prompt.Enabled and not meta.IsDoor then
                 local part = getAttachPart(prompt.Parent)
                 if part and (part.Position - root.Position).Magnitude <= Config.World.AutoLootRange then
                     pcall(Env.FirePrompt, prompt)
@@ -1305,7 +1360,7 @@ local function loadConfigFile(name)
 end
 
 -- ============================================================================
--- CLEAN MODERN UI FRAMEWORK
+-- CLEAN MODERN UI FRAMEWORK (STRICT LAYOUTORDER)
 -- ============================================================================
 local GuiRoot = Instance.new("ScreenGui")
 GuiRoot.Name = "DegradeSuiteUI"
@@ -1385,7 +1440,6 @@ local function notify(title, text, duration)
     end)
 end
 
--- Compact Live Status Pill (top-center)
 local StatusHUD = Instance.new("Frame")
 StatusHUD.Size = UDim2.new(0, 320, 0, 26)
 StatusHUD.Position = UDim2.new(0.5, -160, 0, 8)
@@ -1407,10 +1461,9 @@ StatusLabel.TextColor3 = Config.UI.Text
 StatusLabel.Text = "DEGRADE // READY"
 StatusLabel.Parent = StatusHUD
 
--- Main Window
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.new(0, 680, 0, 460)
-MainFrame.Position = UDim2.new(0.5, -340, 0.5, -230)
+MainFrame.Size = UDim2.new(0, 690, 0, 470)
+MainFrame.Position = UDim2.new(0.5, -345, 0.5, -235)
 MainFrame.BackgroundColor3 = Config.UI.Bg
 MainFrame.BorderSizePixel = 0
 MainFrame.Active = true
@@ -1419,7 +1472,6 @@ MainFrame.Parent = GuiRoot
 makeCorner(MainFrame, 10)
 makeStroke(MainFrame, Config.UI.Border, 1)
 
--- Header
 local Header = Instance.new("Frame")
 Header.Size = UDim2.new(1, 0, 0, 44)
 Header.BackgroundColor3 = Config.UI.Sidebar
@@ -1465,9 +1517,8 @@ SafeBadge.Parent = Header
 makeCorner(SafeBadge, 6)
 makeStroke(SafeBadge, Config.UI.Border, 1)
 
--- Sidebar
 local Sidebar = Instance.new("Frame")
-Sidebar.Size = UDim2.new(0, 146, 1, -56)
+Sidebar.Size = UDim2.new(0, 148, 1, -56)
 Sidebar.Position = UDim2.new(0, 10, 0, 50)
 Sidebar.BackgroundColor3 = Config.UI.Sidebar
 Sidebar.BorderSizePixel = 0
@@ -1476,6 +1527,7 @@ makeCorner(Sidebar, 8)
 makeStroke(Sidebar, Config.UI.Border, 1)
 
 local SideList = Instance.new("UIListLayout")
+SideList.SortOrder = Enum.SortOrder.LayoutOrder
 SideList.Padding = UDim.new(0, 5)
 SideList.Parent = Sidebar
 
@@ -1485,10 +1537,9 @@ SidePad.PaddingLeft = UDim.new(0, 8)
 SidePad.PaddingRight = UDim.new(0, 8)
 SidePad.Parent = Sidebar
 
--- Content Holder
 local ContentHolder = Instance.new("Frame")
-ContentHolder.Size = UDim2.new(1, -174, 1, -56)
-ContentHolder.Position = UDim2.new(0, 164, 0, 50)
+ContentHolder.Size = UDim2.new(1, -176, 1, -56)
+ContentHolder.Position = UDim2.new(0, 166, 0, 50)
 ContentHolder.BackgroundColor3 = Config.UI.Panel
 ContentHolder.BorderSizePixel = 0
 ContentHolder.Parent = MainFrame
@@ -1496,11 +1547,21 @@ makeCorner(ContentHolder, 8)
 makeStroke(ContentHolder, Config.UI.Border, 1)
 
 local Tabs = {}
+local TabOrder = 0
 local ActiveTab = nil
 local UIRefreshers = {}
 
+local function nextOrder(page)
+    local cur = page:GetAttribute("_Order") or 0
+    cur = cur + 1
+    page:SetAttribute("_Order", cur)
+    return cur
+end
+
 local function createTab(name)
+    TabOrder = TabOrder + 1
     local btn = Instance.new("TextButton")
+    btn.LayoutOrder = TabOrder
     btn.Size = UDim2.new(1, 0, 0, 32)
     btn.BackgroundColor3 = Config.UI.Card
     btn.Font = Enum.Font.GothamSemibold
@@ -1524,11 +1585,13 @@ local function createTab(name)
     page.Parent = ContentHolder
 
     local layout = Instance.new("UIListLayout")
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Padding = UDim.new(0, 6)
     layout.Parent = page
 
     local pad = Instance.new("UIPadding")
     pad.PaddingRight = UDim.new(0, 6)
+    pad.PaddingBottom = UDim.new(0, 6)
     pad.Parent = page
 
     Tabs[name] = { Button = btn, Page = page }
@@ -1557,6 +1620,7 @@ end
 
 local function addSection(page, title)
     local lbl = Instance.new("TextLabel")
+    lbl.LayoutOrder = nextOrder(page)
     lbl.Size = UDim2.new(1, 0, 0, 22)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.GothamBold
@@ -1569,6 +1633,7 @@ end
 
 local function addToggle(page, label, tbl, key, unsafe, onChange)
     local row = Instance.new("TextButton")
+    row.LayoutOrder = nextOrder(page)
     row.Size = UDim2.new(1, 0, 0, 34)
     row.BackgroundColor3 = Config.UI.Card
     row.Text = ""
@@ -1625,8 +1690,9 @@ local function addToggle(page, label, tbl, key, unsafe, onChange)
     return refresh
 end
 
-local function addSlider(page, label, tbl, key, minVal, maxVal, step)
+local function addSlider(page, label, tbl, key, minVal, maxVal, step, onChange)
     local box = Instance.new("Frame")
+    box.LayoutOrder = nextOrder(page)
     box.Size = UDim2.new(1, 0, 0, 46)
     box.BackgroundColor3 = Config.UI.Card
     box.Parent = page
@@ -1684,6 +1750,7 @@ local function addSlider(page, label, tbl, key, minVal, maxVal, step)
         local stepped = math.floor((raw / (step or 1)) + 0.5) * (step or 1)
         tbl[key] = math.clamp(stepped, minVal, maxVal)
         refresh()
+        if onChange then pcall(onChange, tbl[key]) end
     end
 
     track.InputBegan:Connect(function(inp)
@@ -1704,6 +1771,7 @@ end
 
 local function addCycle(page, label, tbl, key, options)
     local btn = Instance.new("TextButton")
+    btn.LayoutOrder = nextOrder(page)
     btn.Size = UDim2.new(1, 0, 0, 34)
     btn.BackgroundColor3 = Config.UI.Card
     btn.Text = ""
@@ -1750,6 +1818,7 @@ end
 
 local function addKeybind(page, label, tbl, key, onTrigger)
     local row = Instance.new("TextButton")
+    row.LayoutOrder = nextOrder(page)
     row.Size = UDim2.new(1, 0, 0, 34)
     row.BackgroundColor3 = Config.UI.Card
     row.Text = ""
@@ -1808,6 +1877,7 @@ end
 
 local function addButton(page, label, fn, danger)
     local btn = Instance.new("TextButton")
+    btn.LayoutOrder = nextOrder(page)
     btn.Size = UDim2.new(1, 0, 0, 34)
     btn.BackgroundColor3 = danger and Config.UI.AccentDim or Config.UI.Accent
     btn.Font = Enum.Font.GothamBold
@@ -1820,7 +1890,7 @@ local function addButton(page, label, fn, danger)
     btn.MouseButton1Click:Connect(function() pcall(fn) end)
 end
 
--- Build Tabs
+-- Build Tabs (strictly ordered!)
 local tabCombat = createTab("Combat")
 addSection(tabCombat, "Targeting")
 addToggle(tabCombat, "Targeting Enabled", Config.Combat, "Enabled")
@@ -1870,20 +1940,30 @@ addToggle(tabVisuals, "Chams (Highlight)", Config.Visuals, "Chams")
 addToggle(tabVisuals, "Custom Crosshair", Config.Visuals, "Crosshair")
 
 local tabWorld = createTab("World")
+addSection(tabWorld, "Through-Wall Loot & Reach")
+addToggle(tabWorld, "Through-Wall Loot Reach", Config.World, "ThroughWallLoot", false, function()
+    for prompt, meta in pairs(Runtime.PromptCache) do applyPromptSettings(prompt, meta) end
+end)
+addSlider(tabWorld, "Interact Reach (studs)", Config.World, "InteractRange", 10, 80, 2, function()
+    for prompt, meta in pairs(Runtime.PromptCache) do applyPromptSettings(prompt, meta) end
+end)
+addToggle(tabWorld, "Instant Interact (0s Hold)", Config.World, "InstantInteract", false, function()
+    for prompt, meta in pairs(Runtime.PromptCache) do applyPromptSettings(prompt, meta) end
+end)
+addToggle(tabWorld, "Auto Loot Nearby Boxes", Config.World, "AutoLoot")
+addSlider(tabWorld, "Auto Loot Range", Config.World, "AutoLootRange", 8, 50, 2)
+addKeybind(tabWorld, "Loot Nearest Box Key", Config.World, "LootNearestKey", function()
+    if lootNearestPrompt() then
+        notify("Loot", "Interacted with nearest container", 1.5)
+    end
+end)
 addSection(tabWorld, "Containers & Nodes")
 addToggle(tabWorld, "Loot / Box Overlay", Config.World, "LootESP")
 addToggle(tabWorld, "Ore / Node Overlay", Config.World, "OreESP")
 addToggle(tabWorld, "Extract Overlay", Config.World, "ExtractESP")
 addToggle(tabWorld, "Anti-Overlap Labels", Config.World, "DeclutterLabels")
 addSlider(tabWorld, "World Max Distance", Config.World, "LootMaxDistance", 50, 800, 25)
-addSection(tabWorld, "Interaction & Lighting")
-addToggle(tabWorld, "Instant Interact", Config.World, "InstantInteract", false, function(on)
-    for prompt, meta in pairs(Runtime.PromptCache) do
-        if prompt.Parent then pcall(function() prompt.HoldDuration = on and 0 or meta.OrigHold end) end
-    end
-end)
-addToggle(tabWorld, "Auto Loot Nearby", Config.World, "AutoLoot")
-addSlider(tabWorld, "Auto Loot Range", Config.World, "AutoLootRange", 5, 25, 1)
+addSection(tabWorld, "Lighting & Camera")
 addToggle(tabWorld, "Fullbright", Config.World, "Fullbright", false, function(on)
     if not on then
         for k, v in pairs(Runtime.LightingBackup) do Lighting[k] = v end
@@ -1904,8 +1984,8 @@ addKeybind(tabWorld, "Zoom Key", Config.World, "ZoomKey")
 addSlider(tabWorld, "Zoom FOV", Config.World, "ZoomFOV", 15, 65, 1)
 
 local tabMove = createTab("Movement")
-addSection(tabMove, "Wall Phase & Noclip")
-local refreshNoclipUI = addToggle(tabMove, "Noclip (Walk Through Buildings)", Config.Movement, "Noclip", false, function(on)
+addSection(tabMove, "Wall & Door Phase")
+local refreshNoclipUI = addToggle(tabMove, "Noclip (Walls + Doors)", Config.Movement, "Noclip", false, function(on)
     if not on then
         restorePhasedParts()
         restoreNoclipCharacter()
@@ -1920,8 +2000,10 @@ addKeybind(tabMove, "Noclip Toggle Key", Config.Movement, "NoclipKey", function(
     refreshNoclipUI()
     notify("Noclip", Config.Movement.Noclip and ("ON (" .. Config.Movement.NoclipMode .. ")") or "OFF", 1.8)
 end)
-addCycle(tabMove, "Noclip Mode", Config.Movement, "NoclipMode", { "SmartPhase", "Full", "CFrameStep" })
+addCycle(tabMove, "Noclip Mode", Config.Movement, "NoclipMode", { "SmartPhase", "CFrameGlide", "Full" })
 addToggle(tabMove, "Ghost Phased Walls", Config.Movement, "GhostWalls")
+addKeybind(tabMove, "Blink Through Wall/Door Key", Config.Movement, "BlinkKey", blinkThroughWall)
+addSlider(tabMove, "Blink Distance (studs)", Config.Movement, "BlinkDistance", 4, 18, 1)
 addSection(tabMove, "Flight & Speed")
 local refreshFlyUI = addToggle(tabMove, "Fly", Config.Movement, "Fly")
 addKeybind(tabMove, "Fly Toggle Key", Config.Movement, "FlyKey", function()
@@ -2032,7 +2114,6 @@ connect(RunService.RenderStepped, function()
     local vp = Camera.ViewportSize
     local center = vp * 0.5
 
-    -- FOV Circle
     if Runtime.Drawings.FOV then
         Runtime.Drawings.FOV.Position = center
         Runtime.Drawings.FOV.Radius = Config.Combat.FOV
@@ -2046,7 +2127,6 @@ connect(RunService.RenderStepped, function()
         Runtime.Drawings.FOVFill.Visible = Config.Combat.Enabled and Config.Combat.ShowFOV and Config.Combat.FOVFilled
     end
 
-    -- Crosshair
     if #Runtime.Drawings.Crosshair == 4 then
         local showCH = Config.Visuals.Crosshair
         local s = Config.Visuals.CrosshairSize
@@ -2067,7 +2147,6 @@ connect(RunService.RenderStepped, function()
         end
     end
 
-    -- Targeting
     local targetModel, targetPart = selectBestTarget()
     Runtime.CurrentTarget = targetPart
 
@@ -2123,6 +2202,7 @@ connect(RunService.RenderStepped, function()
             local flags = {}
             if Config.Movement.Noclip then table.insert(flags, "NOCLIP") end
             if Config.Movement.Fly then table.insert(flags, "FLY") end
+            if Config.World.ThroughWallLoot then table.insert(flags, "REACH") end
             if Config.Combat.Enabled then table.insert(flags, "LOCK") end
             if Config.Visuals.Enabled then table.insert(flags, "VIS") end
             StatusLabel.Text = "DEGRADE  |  " .. (#flags > 0 and table.concat(flags, " · ") or "IDLE")
@@ -2147,7 +2227,13 @@ _G.__DEGRADE_CLEANUP = function()
     for inst in pairs(Runtime.Drawings.World) do unregisterWorld(inst) end
     for _, hl in pairs(Runtime.Highlights) do pcall(function() hl:Destroy() end) end
     for prompt, meta in pairs(Runtime.PromptCache) do
-        if prompt.Parent then pcall(function() prompt.HoldDuration = meta.OrigHold end) end
+        if prompt.Parent then
+            pcall(function()
+                prompt.HoldDuration = meta.OrigHold
+                prompt.RequiresLineOfSight = meta.OrigLOS
+                prompt.MaxActivationDistance = meta.OrigDist
+            end)
+        end
     end
     for k, v in pairs(Runtime.LightingBackup) do pcall(function() Lighting[k] = v end) end
     if Camera then pcall(function() Camera.FieldOfView = Runtime.OriginalFOV end) end
@@ -2156,4 +2242,4 @@ _G.__DEGRADE_CLEANUP = function()
     _G.__DEGRADE_CLEANUP = nil
 end
 
-notify("Degrade Suite v2", "Loaded | Noclip key: " .. keyToString(Config.Movement.NoclipKey), 4)
+notify("Degrade Suite v3", "Loaded | V: Noclip | B: Blink | X: Loot Nearest", 4)
