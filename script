@@ -1,13 +1,13 @@
 -- project_delta/script.lua
--- Luau / Roblox Client (Potassium Executor, x64) | Modular UI + Runtime Hooks (~120 Hz, <1.2 ms budget)
+-- k1ngcheef's vault | Luau / Roblox Client (Potassium Executor, x64)
+-- Zero-lag event-driven architecture + Safe Mode + Config System
 
 if not game:IsLoaded() then
     game.Loaded:Wait()
 end
 
--- Cleanup any previous instance
-if _G.__PD_INTELLECTUAL_CLEANUP then
-    pcall(_G.__PD_INTELLECTUAL_CLEANUP)
+if _G.__K1NGCHEEF_CLEANUP then
+    pcall(_G.__K1NGCHEEF_CLEANUP)
 end
 
 -- Services
@@ -16,18 +16,15 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 local SoundService = game:GetService("SoundService")
-local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
-local Mouse = LocalPlayer:GetMouse()
 
--- Potassium / UNC capability detection
+-- Potassium / UNC Environment
 local Env = {
     ExecutorName = (typeof(identifyexecutor) == "function" and select(1, pcall(identifyexecutor)) and identifyexecutor()) or "Potassium",
     GetHui = typeof(gethui) == "function" and gethui or nil,
@@ -40,26 +37,49 @@ local Env = {
     MouseMoveRel = typeof(mousemoverel) == "function" and mousemoverel or nil,
     Mouse1Click = typeof(mouse1click) == "function" and mouse1click or nil,
     GetCustomAsset = typeof(getcustomasset) == "function" and getcustomasset or nil,
+    WriteFile = typeof(writefile) == "function" and writefile or nil,
+    ReadFile = typeof(readfile) == "function" and readfile or nil,
+    IsFile = typeof(isfile) == "function" and isfile or nil,
+    ListFiles = typeof(listfiles) == "function" and listfiles or nil,
+    DelFile = typeof(delfile) == "function" and delfile or nil,
+    MakeFolder = typeof(makefolder) == "function" and makefolder or nil,
+    IsFolder = typeof(isfolder) == "function" and isfolder or nil,
 }
 
+local CONFIG_DIR = "k1ngcheefs_vault"
+if Env.MakeFolder and Env.IsFolder then
+    pcall(function()
+        if not Env.IsFolder(CONFIG_DIR) then
+            Env.MakeFolder(CONFIG_DIR)
+        end
+    end)
+end
+
 -- ============================================================================
--- CONFIGURATION STATE
+-- CONFIGURATION & SAFE MODE REGISTRY
 -- ============================================================================
 local Config = {
     UI = {
         Open = true,
         ToggleKey = Enum.KeyCode.RightShift,
-        Accent = Color3.fromRGB(235, 68, 108),
-        Bg = Color3.fromRGB(13, 13, 17),
-        Panel = Color3.fromRGB(19, 19, 25),
-        Section = Color3.fromRGB(24, 24, 32),
-        Border = Color3.fromRGB(42, 42, 54),
-        Text = Color3.fromRGB(232, 232, 238),
-        SubText = Color3.fromRGB(145, 145, 160),
+        Accent = Color3.fromRGB(185, 28, 46),      -- Darkish red
+        AccentBright = Color3.fromRGB(220, 42, 62),
+        Bg = Color3.fromRGB(8, 8, 10),             -- Deep black
+        Panel = Color3.fromRGB(15, 10, 12),        -- Dark red-black
+        Section = Color3.fromRGB(20, 13, 16),      -- Card surface
+        Border = Color3.fromRGB(58, 22, 28),       -- Dark red border
+        Text = Color3.fromRGB(238, 236, 238),
+        SubText = Color3.fromRGB(150, 135, 140),
+        UnsafeTag = Color3.fromRGB(235, 85, 85),
+    },
+
+    Settings = {
+        SafeMode = true, -- Automatically ON by default
+        SelectedConfig = "default",
+        ConfigNameInput = "default",
     },
 
     Main = {
-        -- Local Player
         LoadDistantModels = false,
         FasterSprint = false, FasterSprintKey = nil,
         OmniSprint = false, OmniSprintKey = nil,
@@ -77,7 +97,6 @@ local Config = {
         ShowCompatible = false, ShowCompatibleKey = nil,
         ZoomOnHold = false, ZoomOnHoldKey = Enum.KeyCode.Z,
 
-        -- Looting
         AutoLoot = false, AutoLootKey = nil,
         LootMode = "Both",
         AutoOpenContainers = false,
@@ -85,7 +104,6 @@ local Config = {
         LootDelay = 0.25,
         PickupRange = 7.5,
 
-        -- Dropping
         AutoDrop = false, AutoDropKey = nil,
         DropCategories = "None",
         AlwaysDropItems = "None",
@@ -95,18 +113,15 @@ local Config = {
         IgnoreEquippedHotbar = true,
         FastDrop = false, FastDropKey = nil,
 
-        -- Anti Hit
         AntiHit = false, AntiHitKey = nil,
         UndergroundAmount = 1.4,
         AttemptHideOnSeen = false,
         AntiHitRange = 33,
 
-        -- Quick Use
         QuickUseWheel = false, QuickUseKey = Enum.KeyCode.Y,
         QuickUseShowItems = "All",
         WheelSize = 1,
 
-        -- Survival
         GearWarnings = false,
         AutoHeal = false, AutoHealKey = nil,
         AutoEat = false, AutoEatKey = nil,
@@ -121,26 +136,23 @@ local Config = {
         WarnLowSupplies = false, WarnLowSuppliesKey = nil,
         ShowHudStatNumbers = false, ShowHudStatNumbersKey = nil,
 
-        -- Staff Detector
-        StaffDetector = false, StaffDetectorKey = nil,
+        StaffDetector = true, StaffDetectorKey = nil,
         KickOnJoin = false,
         ServerHopOnJoin = false,
         UnloadOnJoin = false,
         ObserveStaff = false,
         StaffTier = "All staff",
 
-        -- Server
         HideServerStats = false,
     },
 
     Combat = {
-        -- Aimbot
         EnableAimbot = false, EnableAimbotKey = nil,
         AutoFire = false, AutoFireKey = nil,
-        AimType = "Silent", -- "Silent" | "Camera" | "Mouse"
+        AimType = "Camera", -- Safe default: "Camera" | "Mouse" | "Silent" (Silent is Unsafe)
         LockKey = Enum.UserInputType.MouseButton2,
-        Activation = "Hold", -- "Always" | "Hold" | "Toggle"
-        HitPart = "Head", -- "Head" | "UpperTorso" | "HumanoidRootPart" | "Closest"
+        Activation = "Hold",
+        HitPart = "Head",
         SilentHitChance = 100,
         VisiblePartFallback = true,
         AutoLeanPeek = false, AutoLeanPeekKey = nil,
@@ -150,44 +162,38 @@ local Config = {
         BulletDropOffset = true,
         Ballistics = true,
 
-        -- Shot Feedback
         CustomHitSounds = false,
         HitSound = "Cod 1",
         SilentShotNotifications = false,
 
-        -- FOV Settings
         ShowFOVCircle = true,
-        FOVColor = Color3.fromRGB(255, 255, 255),
+        FOVColor = Color3.fromRGB(220, 42, 62),
         ShowSnaplines = false,
-        FOVPosition = "Mouse", -- "Mouse" | "Center"
-        FOVRadius = 150,
+        FOVPosition = "Mouse",
+        FOVRadius = 140,
         FilledCircle = false,
-        FilledCircleColor = Color3.fromRGB(235, 68, 108),
+        FilledCircleColor = Color3.fromRGB(185, 28, 46),
         FOVThickness = 1,
-        FOVSides = 26,
+        FOVSides = 32,
 
-        -- Knife Aura
         KnifeAura = false, KnifeAuraKey = nil,
         KnifeIncludeNPCs = false,
-        KnifeAttackType = "Silent",
+        KnifeAttackType = "Swing",
         KnifeRange = 10,
         SkipFriendlyPlayers = true,
 
-        -- Weapon Tracers
         WeaponTracers = false,
-        TracerColor = Color3.fromRGB(235, 68, 108),
-        TracerStyle = "Electricity",
+        TracerColor = Color3.fromRGB(220, 42, 62),
+        TracerStyle = "Line",
         TracerOnlyOnHit = false,
 
-        -- Target Viewer
         TargetHealthViewer = false, TargetHealthKey = nil,
         TargetInventoryViewer = false, TargetInventoryKey = nil,
         HighlightTarget = false,
-        HighlightColor = Color3.fromRGB(255, 40, 40),
+        HighlightColor = Color3.fromRGB(220, 42, 62),
         ViewerPosition = "Left",
         ViewerScale = 1,
 
-        -- Gun Mods
         NoRecoil = false, NoRecoilKey = nil,
         NoSway = false, NoSwayKey = nil,
         NoMovementBob = false, NoMovementBobKey = nil,
@@ -202,38 +208,35 @@ local Config = {
     },
 
     World = {
-        -- Box ESP
         EnableESP = false, EnableESPKey = nil,
-        ESPColor = Color3.fromRGB(255, 255, 255),
+        ESPColor = Color3.fromRGB(225, 225, 230),
         BoxType = "2D boxes",
         IncludeNPCs = true,
-        RenderDistance = 4021,
+        RenderDistance = 1500,
         VisibleCheck = false,
         VisibleColor = Color3.fromRGB(70, 235, 110),
-        HiddenColor = Color3.fromRGB(235, 65, 65),
+        HiddenColor = Color3.fromRGB(220, 42, 62),
         BoundingBoxes = true,
         CornerBoxes = false,
-        BoxThickness = 0.5,
+        BoxThickness = 1,
         FilledBoxes = false,
-        FilledBoxColor = Color3.fromRGB(40, 90, 255),
-        FillTransparency = 0.5,
+        FilledBoxColor = Color3.fromRGB(185, 28, 46),
+        FillTransparency = 0.75,
         ShowHealthBar = true,
         ShowHealthText = false,
         ShowNameText = true,
         CheaterWarnings = false,
-        NameSize = 14,
+        NameSize = 13,
         ShowInfoText = true,
-        InfoSize = 13,
+        InfoSize = 12,
         Skeletons = false,
         SkeletonColor = Color3.fromRGB(255, 255, 255),
 
-        -- Crosshair
         CustomCrosshair = false, CustomCrosshairKey = nil,
-        CrosshairColor = Color3.fromRGB(235, 68, 108),
+        CrosshairColor = Color3.fromRGB(220, 42, 62),
         CrosshairStyle = "Cross",
 
-        -- Other Stuff
-        ESPPerformanceMode = false,
+        ESPPerformanceMode = true,
         Force3rdPerson = false, Force3rdPersonKey = nil,
         UseShiftlock = false, UseShiftlockKey = nil,
         CameraDistance = 12,
@@ -241,31 +244,28 @@ local Config = {
         StretchAspect = "Custom",
         CustomStretch = 200,
         ChangePlayerFOV = false, ChangePlayerFOVKey = nil,
-        FieldOfView = 120,
+        FieldOfView = 100,
         FullBright = false, FullBrightKey = nil,
         FullBrightColor = Color3.fromRGB(255, 255, 255),
-        Brightness = 5,
+        Brightness = 3,
         TimeOfDay = "Day",
         FreezeTimeOfDay = false, FreezeTimeOfDayKey = nil,
         WarnWhenWatched = false,
 
-        -- World Visibility
         RemoveFog = false, RemoveFogKey = nil,
         HideRain = false, HideRainKey = nil,
         HideSnow = false, HideSnowKey = nil,
         HideStormSounds = false, HideStormSoundsKey = nil,
 
-        -- Player Chams
         LocalPlayerChams = false, LocalChamsKey = nil,
-        LocalChamsColor = Color3.fromRGB(235, 110, 150),
+        LocalChamsColor = Color3.fromRGB(220, 42, 62),
         PlayerESPChams = false, PlayerChamsKey = nil,
-        PlayerChamsColor = Color3.fromRGB(235, 110, 150),
+        PlayerChamsColor = Color3.fromRGB(220, 42, 62),
         ChamsIncludeNPCs = false,
         ToolChams = false, ToolChamsKey = nil,
-        ToolChamsColor = Color3.fromRGB(255, 40, 40),
+        ToolChamsColor = Color3.fromRGB(220, 42, 62),
         ChamMode = "Highlight",
 
-        -- Map
         EnableMap = false, EnableMapKey = nil,
         MapShowPlayers = true,
         MapShowNPCs = false,
@@ -275,12 +275,11 @@ local Config = {
         MapWaypointAlerts = false,
         MapOrientation = "Camera up",
         MapRange = 500,
-        MapSize = 240,
-        MapTransparency = 0.1,
+        MapSize = 200,
+        MapTransparency = 0.15,
     },
 
     LootingESP = {
-        -- Item ESP
         EnableItemESP = false, EnableItemESPKey = nil,
         ShowDroppedItems = false, DroppedColor = Color3.fromRGB(255, 225, 100),
         ShowLootContainers = false, ContainerColor = Color3.fromRGB(95, 195, 255),
@@ -291,38 +290,34 @@ local Config = {
         HideEmptyContainers = true,
         LootWishlist = "",
 
-        -- Category Distances
         UseCategoryDistances = false,
-        DistDropped = 500,
-        DistContainers = 297,
-        DistBodies = 1190,
-        DistQuest = 1500,
-        DistVehicles = 1551,
-        DistExtractions = 10000,
-        DistMines = 500,
+        DistDropped = 400,
+        DistContainers = 300,
+        DistBodies = 800,
+        DistQuest = 1200,
+        DistVehicles = 1500,
+        DistExtractions = 5000,
+        DistMines = 350,
         DistEvents = 2000,
 
-        -- World ESP
         ShowVehicles = false, VehicleColor = Color3.fromRGB(90, 245, 130),
         ShowExtractions = false, ExtractionColor = Color3.fromRGB(70, 235, 200),
         ShowMines = false, MineColor = Color3.fromRGB(255, 75, 75),
         ShowEvents = false, EventColor = Color3.fromRGB(255, 120, 200),
 
-        -- Display
         AvoidOverlapping = false,
         ShowNames = true,
         ShowStackCounts = false,
         DisplayMode = "Text",
-        ImageSize = 28,
-        MarkerLimit = 60,
+        ImageSize = 24,
+        MarkerLimit = 45,
         TextSize = 13,
         ShowDistance = true,
         ShowContents = false,
         ObjectOutlines = false,
 
-        -- Warnings & Navigation
         HazardWarnings = false, HazardWarningsKey = nil,
-        HazardWarningDistance = 150,
+        HazardWarningDistance = 120,
     },
 
     Skins = {
@@ -341,18 +336,20 @@ local Config = {
 }
 
 -- ============================================================================
--- RUNTIME STATE & UTILITIES
+-- RUNTIME STATE (EVENT-DRIVEN, ZERO PER-FRAME DESCENDANT SCANS)
 -- ============================================================================
 local Runtime = {
     Unloaded = false,
     Connections = {},
     KeybindCallbacks = {},
+    UnsafeResetCallbacks = {},
+    ToggleRefreshers = {},
     AimToggleState = false,
     AimHolding = false,
-    LockedTarget = nil,
-    LastCombatTime = 0,
-    LastLootTime = 0,
+    CachedTargetPart = nil,
+    CachedTargetModel = nil,
     LastConsumeTime = 0,
+    LastLootTime = 0,
     LastKnifeTime = 0,
     WaterPlatform = nil,
     Drawings = {
@@ -361,11 +358,19 @@ local Runtime = {
         Snapline = nil,
         Crosshair = {},
         ESP = {},
-        WorldESP = {},
-        Map = {},
+        Map = { Dots = {} },
     },
     Highlights = {},
-    Chams = {},
+    OriginalGunStats = setmetatable({}, { __mode = "k" }),
+    PatchedWeapons = setmetatable({}, { __mode = "k" }),
+    GCScanned = false,
+    OriginalSkins = setmetatable({}, { __mode = "k" }),
+    CustomModelInstance = nil,
+    RegisteredControls = {},
+    Tabs = {},
+    ActiveTab = "Main",
+    LootEntries = {}, -- [Instance] = { obj, kind, name }
+    WeatherMuted = false,
     OriginalLighting = {
         Brightness = Lighting.Brightness,
         ClockTime = Lighting.ClockTime,
@@ -373,14 +378,6 @@ local Runtime = {
         GlobalShadows = Lighting.GlobalShadows,
         Ambient = Lighting.Ambient,
     },
-    OriginalGunStats = setmetatable({}, { __mode = "k" }),
-    PatchedWeapons = setmetatable({}, { __mode = "k" }),
-    OriginalSkins = setmetatable({}, { __mode = "k" }),
-    CustomModelInstance = nil,
-    SearchFilter = "",
-    RegisteredControls = {}, -- { widget, name, tab }
-    Tabs = {},
-    ActiveTab = "Main",
 }
 
 local function connect(signal, fn)
@@ -394,9 +391,7 @@ local function newDrawing(kind, props)
         return nil
     end
     local ok, obj = pcall(Drawing.new, kind)
-    if not ok or not obj then
-        return nil
-    end
+    if not ok or not obj then return nil end
     if props then
         for k, v in pairs(props) do
             pcall(function() obj[k] = v end)
@@ -416,9 +411,7 @@ end
 
 local function keyToString(key)
     if not key then return "None" end
-    if typeof(key) == "EnumItem" then
-        return key.Name
-    end
+    if typeof(key) == "EnumItem" then return key.Name end
     return tostring(key)
 end
 
@@ -432,15 +425,11 @@ local function isKeyDown(key)
     return false
 end
 
-local function getCharacter(player)
-    return player and player.Character
-end
-
-local function isValidHumanoidModel(model, includeLocal)
+local function isValidHumanoidModel(model)
     if not model or not model:IsA("Model") or not model.Parent then
         return false, nil, nil
     end
-    if not includeLocal and LocalPlayer.Character and model == LocalPlayer.Character then
+    if LocalPlayer.Character and model == LocalPlayer.Character then
         return false, nil, nil
     end
     local hum = model:FindFirstChildOfClass("Humanoid")
@@ -488,37 +477,37 @@ local function playHitSound(soundName)
     s.Volume = 1.2
     s.Parent = SoundService
     s:Play()
-    task.delay(2, function()
-        pcall(function() s:Destroy() end)
-    end)
+    task.delay(2, function() pcall(function() s:Destroy() end) end)
 end
 
 -- ============================================================================
--- UI LIBRARY (POTASSIUM-SAFE SCREENGUI, MATCHES SCREENSHOT DESIGN)
+-- UI FRAMEWORK: "k1ngcheef's vault" (DARKISH RED & BLACK)
 -- ============================================================================
 local GuiRoot = Instance.new("ScreenGui")
-GuiRoot.Name = "Intellectual_PD_" .. HttpService:GenerateGUID(false):sub(1, 6)
+GuiRoot.Name = "k1ngcheefs_vault_" .. HttpService:GenerateGUID(false):sub(1, 6)
 GuiRoot.ResetOnSpawn = false
 GuiRoot.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 GuiRoot.IgnoreGuiInset = true
 
-local guiParented = false
-if Env.GetHui then
-    local ok = pcall(function() GuiRoot.Parent = Env.GetHui() end)
-    guiParented = ok and GuiRoot.Parent ~= nil
-end
-if not guiParented then
-    local ok = pcall(function() GuiRoot.Parent = CoreGui end)
-    guiParented = ok and GuiRoot.Parent ~= nil
-end
-if not guiParented then
-    GuiRoot.Parent = LocalPlayer:WaitForChild("PlayerGui")
+do
+    local parented = false
+    if Env.GetHui then
+        local ok = pcall(function() GuiRoot.Parent = Env.GetHui() end)
+        parented = ok and GuiRoot.Parent ~= nil
+    end
+    if not parented then
+        local ok = pcall(function() GuiRoot.Parent = CoreGui end)
+        parented = ok and GuiRoot.Parent ~= nil
+    end
+    if not parented then
+        GuiRoot.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
 end
 
--- Notification Toast Container
+-- Notifications
 local ToastHolder = Instance.new("Frame")
-ToastHolder.Size = UDim2.new(0, 280, 1, -40)
-ToastHolder.Position = UDim2.new(1, -295, 0, 20)
+ToastHolder.Size = UDim2.new(0, 290, 1, -40)
+ToastHolder.Position = UDim2.new(1, -305, 0, 20)
 ToastHolder.BackgroundTransparency = 1
 ToastHolder.Parent = GuiRoot
 
@@ -542,23 +531,30 @@ local function notify(title, msg, duration)
     stroke.Parent = card
 
     local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 4)
+    corner.CornerRadius = UDim.new(0, 5)
     corner.Parent = card
 
+    local accentBar = Instance.new("Frame")
+    accentBar.Size = UDim2.new(0, 3, 1, -8)
+    accentBar.Position = UDim2.new(0, 4, 0, 4)
+    accentBar.BackgroundColor3 = Config.UI.AccentBright
+    accentBar.BorderSizePixel = 0
+    accentBar.Parent = card
+
     local tLbl = Instance.new("TextLabel")
-    tLbl.Size = UDim2.new(1, -16, 0, 18)
-    tLbl.Position = UDim2.new(0, 8, 0, 4)
+    tLbl.Size = UDim2.new(1, -20, 0, 18)
+    tLbl.Position = UDim2.new(0, 14, 0, 4)
     tLbl.BackgroundTransparency = 1
     tLbl.Font = Enum.Font.GothamBold
     tLbl.TextSize = 12
     tLbl.TextXAlignment = Enum.TextXAlignment.Left
-    tLbl.TextColor3 = Config.UI.Accent
+    tLbl.TextColor3 = Config.UI.AccentBright
     tLbl.Text = title
     tLbl.Parent = card
 
     local mLbl = Instance.new("TextLabel")
-    mLbl.Size = UDim2.new(1, -16, 0, 18)
-    mLbl.Position = UDim2.new(0, 8, 0, 23)
+    mLbl.Size = UDim2.new(1, -20, 0, 18)
+    mLbl.Position = UDim2.new(0, 14, 0, 23)
     mLbl.BackgroundTransparency = 1
     mLbl.Font = Enum.Font.Gotham
     mLbl.TextSize = 11
@@ -567,15 +563,13 @@ local function notify(title, msg, duration)
     mLbl.Text = msg
     mLbl.Parent = card
 
-    task.delay(duration or 3, function()
-        pcall(function() card:Destroy() end)
-    end)
+    task.delay(duration or 3, function() pcall(function() card:Destroy() end) end)
 end
 
--- Main Window
+-- Main Frame
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.new(0, 860, 0, 620)
-MainFrame.Position = UDim2.new(0.5, -430, 0.5, -310)
+MainFrame.Size = UDim2.new(0, 880, 0, 620)
+MainFrame.Position = UDim2.new(0.5, -440, 0.5, -310)
 MainFrame.BackgroundColor3 = Config.UI.Bg
 MainFrame.BorderSizePixel = 0
 MainFrame.Active = true
@@ -583,16 +577,16 @@ MainFrame.Parent = GuiRoot
 
 local MainStroke = Instance.new("UIStroke")
 MainStroke.Color = Config.UI.Border
-MainStroke.Thickness = 1
+MainStroke.Thickness = 1.5
 MainStroke.Parent = MainFrame
 
 local MainCorner = Instance.new("UICorner")
-MainCorner.CornerRadius = UDim.new(0, 4)
+MainCorner.CornerRadius = UDim.new(0, 6)
 MainCorner.Parent = MainFrame
 
--- Top Header Bar
+-- Header
 local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 36)
+Header.Size = UDim2.new(1, 0, 0, 40)
 Header.BackgroundColor3 = Config.UI.Panel
 Header.BorderSizePixel = 0
 Header.Parent = MainFrame
@@ -600,11 +594,23 @@ Header.Parent = MainFrame
 local HeaderLine = Instance.new("Frame")
 HeaderLine.Size = UDim2.new(1, 0, 0, 1)
 HeaderLine.Position = UDim2.new(0, 0, 1, -1)
-HeaderLine.BackgroundColor3 = Config.UI.Border
+HeaderLine.BackgroundColor3 = Config.UI.Accent
+HeaderLine.BackgroundTransparency = 0.45
 HeaderLine.BorderSizePixel = 0
 HeaderLine.Parent = Header
 
--- Dragging logic on Header
+local BrandTitle = Instance.new("TextLabel")
+BrandTitle.Size = UDim2.new(0, 165, 1, 0)
+BrandTitle.Position = UDim2.new(0, 12, 0, 0)
+BrandTitle.BackgroundTransparency = 1
+BrandTitle.Font = Enum.Font.GothamBold
+BrandTitle.TextSize = 14
+BrandTitle.TextXAlignment = Enum.TextXAlignment.Left
+BrandTitle.TextColor3 = Config.UI.AccentBright
+BrandTitle.Text = "k1ngcheef's vault"
+BrandTitle.Parent = Header
+
+-- Dragging
 do
     local dragging, dragStart, startPos
     connect(Header.InputBegan, function(input)
@@ -630,10 +636,10 @@ do
     end)
 end
 
--- Tab Bar inside Header
+-- Tab Bar
 local TabBar = Instance.new("Frame")
-TabBar.Size = UDim2.new(0, 560, 1, 0)
-TabBar.Position = UDim2.new(0, 10, 0, 0)
+TabBar.Size = UDim2.new(0, 500, 1, 0)
+TabBar.Position = UDim2.new(0, 180, 0, 0)
 TabBar.BackgroundTransparency = 1
 TabBar.Parent = Header
 
@@ -643,41 +649,40 @@ TabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 TabLayout.Padding = UDim.new(0, 14)
 TabLayout.Parent = TabBar
 
--- Search Box on Top Right
+-- Search Box
 local SearchBox = Instance.new("TextBox")
-SearchBox.Size = UDim2.new(0, 180, 0, 24)
-SearchBox.Position = UDim2.new(1, -190, 0.5, -12)
+SearchBox.Size = UDim2.new(0, 175, 0, 24)
+SearchBox.Position = UDim2.new(1, -187, 0.5, -12)
 SearchBox.BackgroundColor3 = Config.UI.Bg
 SearchBox.BorderSizePixel = 0
 SearchBox.Font = Enum.Font.Gotham
-SearchBox.TextSize = 12
+SearchBox.TextSize = 11
 SearchBox.TextColor3 = Config.UI.Text
-SearchBox.PlaceholderText = "Search..."
+SearchBox.PlaceholderText = "Search features..."
 SearchBox.PlaceholderColor3 = Config.UI.SubText
 SearchBox.Text = ""
 SearchBox.ClearTextOnFocus = false
 SearchBox.Parent = Header
 
-local SearchCorner = Instance.new("UICorner")
-SearchCorner.CornerRadius = UDim.new(0, 4)
-SearchCorner.Parent = SearchBox
-
-local SearchStroke = Instance.new("UIStroke")
-SearchStroke.Color = Config.UI.Border
-SearchStroke.Thickness = 1
-SearchStroke.Parent = SearchBox
+local sc = Instance.new("UICorner")
+sc.CornerRadius = UDim.new(0, 4)
+sc.Parent = SearchBox
+local ss = Instance.new("UIStroke")
+ss.Color = Config.UI.Border
+ss.Thickness = 1
+ss.Parent = SearchBox
 
 -- Content Area
 local ContentArea = Instance.new("Frame")
-ContentArea.Size = UDim2.new(1, -16, 1, -68)
-ContentArea.Position = UDim2.new(0, 8, 0, 42)
+ContentArea.Size = UDim2.new(1, -16, 1, -72)
+ContentArea.Position = UDim2.new(0, 8, 0, 46)
 ContentArea.BackgroundTransparency = 1
 ContentArea.Parent = MainFrame
 
--- Footer Bar
+-- Footer
 local Footer = Instance.new("Frame")
-Footer.Size = UDim2.new(1, 0, 0, 22)
-Footer.Position = UDim2.new(0, 0, 1, -22)
+Footer.Size = UDim2.new(1, 0, 0, 24)
+Footer.Position = UDim2.new(0, 0, 1, -24)
 Footer.BackgroundColor3 = Config.UI.Panel
 Footer.BorderSizePixel = 0
 Footer.Parent = MainFrame
@@ -690,7 +695,7 @@ FooterLine.Parent = Footer
 
 local ExecLbl = Instance.new("TextLabel")
 ExecLbl.Size = UDim2.new(0, 220, 1, 0)
-ExecLbl.Position = UDim2.new(0, 10, 0, 0)
+ExecLbl.Position = UDim2.new(0, 12, 0, 0)
 ExecLbl.BackgroundTransparency = 1
 ExecLbl.Font = Enum.Font.Gotham
 ExecLbl.TextSize = 11
@@ -699,15 +704,26 @@ ExecLbl.TextColor3 = Config.UI.SubText
 ExecLbl.Text = "Executor: " .. tostring(Env.ExecutorName)
 ExecLbl.Parent = Footer
 
-local BrandLbl = Instance.new("TextLabel")
-BrandLbl.Size = UDim2.new(0, 260, 1, 0)
-BrandLbl.Position = UDim2.new(0.5, -130, 0, 0)
-BrandLbl.BackgroundTransparency = 1
-BrandLbl.Font = Enum.Font.GothamMedium
-BrandLbl.TextSize = 11
-BrandLbl.TextColor3 = Config.UI.Accent
-BrandLbl.Text = "Intellectual | Project delta"
-BrandLbl.Parent = Footer
+local SafeModeBadge = Instance.new("TextLabel")
+SafeModeBadge.Size = UDim2.new(0, 180, 1, 0)
+SafeModeBadge.Position = UDim2.new(0.5, -90, 0, 0)
+SafeModeBadge.BackgroundTransparency = 1
+SafeModeBadge.Font = Enum.Font.GothamBold
+SafeModeBadge.TextSize = 11
+SafeModeBadge.TextColor3 = Color3.fromRGB(95, 220, 125)
+SafeModeBadge.Text = "SAFE MODE: ON"
+SafeModeBadge.Parent = Footer
+
+local KeyHintLbl = Instance.new("TextLabel")
+KeyHintLbl.Size = UDim2.new(0, 200, 1, 0)
+KeyHintLbl.Position = UDim2.new(1, -212, 0, 0)
+KeyHintLbl.BackgroundTransparency = 1
+KeyHintLbl.Font = Enum.Font.Gotham
+KeyHintLbl.TextSize = 11
+KeyHintLbl.TextXAlignment = Enum.TextXAlignment.Right
+KeyHintLbl.TextColor3 = Config.UI.SubText
+KeyHintLbl.Text = "RightShift: Toggle UI"
+KeyHintLbl.Parent = Footer
 
 -- Tab & Widget Builders
 local function switchTab(tabName)
@@ -716,7 +732,7 @@ local function switchTab(tabName)
         local active = (name == tabName)
         info.Page.Visible = active
         info.Button.TextColor3 = active and Config.UI.Text or Config.UI.SubText
-        info.Dot.BackgroundColor3 = active and Config.UI.Accent or Config.UI.SubText
+        info.Dot.BackgroundColor3 = active and Config.UI.AccentBright or Config.UI.SubText
     end
 end
 
@@ -771,10 +787,7 @@ local function createTab(name, numColumns)
     end
 
     Runtime.Tabs[name] = { Button = btn, Dot = dot, Page = page, Columns = cols }
-    connect(btn.MouseButton1Click, function()
-        switchTab(name)
-    end)
-
+    connect(btn.MouseButton1Click, function() switchTab(name) end)
     return cols
 end
 
@@ -787,7 +800,7 @@ local function createSection(parentCol, title)
     box.Parent = parentCol
 
     local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 4)
+    corner.CornerRadius = UDim.new(0, 5)
     corner.Parent = box
 
     local stroke = Instance.new("UIStroke")
@@ -796,10 +809,10 @@ local function createSection(parentCol, title)
     stroke.Parent = box
 
     local pad = Instance.new("UIPadding")
-    pad.PaddingTop = UDim.new(0, 6)
+    pad.PaddingTop = UDim.new(0, 7)
     pad.PaddingBottom = UDim.new(0, 8)
-    pad.PaddingLeft = UDim.new(0, 8)
-    pad.PaddingRight = UDim.new(0, 8)
+    pad.PaddingLeft = UDim.new(0, 9)
+    pad.PaddingRight = UDim.new(0, 9)
     pad.Parent = box
 
     local layout = Instance.new("UIListLayout")
@@ -808,11 +821,12 @@ local function createSection(parentCol, title)
     layout.Parent = box
 
     local hdr = Instance.new("TextLabel")
-    hdr.Size = UDim2.new(1, 0, 0, 20)
+    hdr.Size = UDim2.new(1, 0, 0, 18)
     hdr.BackgroundTransparency = 1
     hdr.Font = Enum.Font.GothamBold
     hdr.TextSize = 11
-    hdr.TextColor3 = Config.UI.Text
+    hdr.TextXAlignment = Enum.TextXAlignment.Left
+    hdr.TextColor3 = Config.UI.AccentBright
     hdr.Text = string.upper(title)
     hdr.Parent = box
 
@@ -832,29 +846,31 @@ local function registerSearch(widget, labelText)
     })
 end
 
-local function addToggle(section, label, tbl, key, keybindKey, onChanged)
+-- addToggle supports `isUnsafe` flag: appends " [Unsafe]" and locks while SafeMode is ON
+local function addToggle(section, label, tbl, key, keybindKey, onChanged, isUnsafe)
+    local displayText = isUnsafe and (label .. " [Unsafe]") or label
+
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 20)
     row.BackgroundTransparency = 1
     row.Parent = section
-    registerSearch(row, label)
+    registerSearch(row, displayText)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -90, 1, 0)
+    lbl.Size = UDim2.new(1, keybindKey and -88 or -38, 1, 0)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 11
     lbl.TextXAlignment = Enum.TextXAlignment.Left
     lbl.TextTruncate = Enum.TextTruncate.AtEnd
-    lbl.TextColor3 = Config.UI.Text
-    lbl.Text = label
+    lbl.TextColor3 = isUnsafe and Config.UI.UnsafeTag or Config.UI.Text
+    lbl.Text = displayText
     lbl.Parent = row
 
-    -- Optional keybind button
     if keybindKey then
         local kbBtn = Instance.new("TextButton")
-        kbBtn.Size = UDim2.new(0, 46, 0, 16)
-        kbBtn.Position = UDim2.new(1, -82, 0.5, -8)
+        kbBtn.Size = UDim2.new(0, 44, 0, 16)
+        kbBtn.Position = UDim2.new(1, -80, 0.5, -8)
         kbBtn.BackgroundColor3 = Config.UI.Bg
         kbBtn.BorderSizePixel = 0
         kbBtn.Font = Enum.Font.Gotham
@@ -887,11 +903,10 @@ local function addToggle(section, label, tbl, key, keybindKey, onChanged)
         end)
     end
 
-    -- Switch pill
     local pill = Instance.new("TextButton")
     pill.Size = UDim2.new(0, 28, 0, 14)
     pill.Position = UDim2.new(1, -30, 0.5, -7)
-    pill.BackgroundColor3 = tbl[key] and Config.UI.Accent or Color3.fromRGB(45, 45, 56)
+    pill.BackgroundColor3 = tbl[key] and Config.UI.AccentBright or Color3.fromRGB(40, 28, 32)
     pill.BorderSizePixel = 0
     pill.Text = ""
     pill.Parent = row
@@ -911,22 +926,38 @@ local function addToggle(section, label, tbl, key, keybindKey, onChanged)
 
     local function refresh()
         local val = tbl[key]
-        pill.BackgroundColor3 = val and Config.UI.Accent or Color3.fromRGB(45, 45, 56)
+        pill.BackgroundColor3 = val and Config.UI.AccentBright or Color3.fromRGB(40, 28, 32)
         knob.Position = val and UDim2.new(1, -12, 0.5, -5) or UDim2.new(0, 2, 0.5, -5)
         if onChanged then pcall(onChanged, val) end
     end
 
-    connect(pill.MouseButton1Click, function()
+    table.insert(Runtime.ToggleRefreshers, refresh)
+
+    if isUnsafe then
+        table.insert(Runtime.UnsafeResetCallbacks, function()
+            if tbl[key] then
+                tbl[key] = false
+                refresh()
+            end
+        end)
+    end
+
+    local function tryToggle()
+        if isUnsafe and Config.Settings.SafeMode and not tbl[key] then
+            notify("Safe Mode Active", label .. " is [Unsafe]. Disable Safe Mode in Settings first.", 3)
+            return
+        end
         tbl[key] = not tbl[key]
         refresh()
-    end)
+    end
+
+    connect(pill.MouseButton1Click, tryToggle)
 
     if keybindKey then
         table.insert(Runtime.KeybindCallbacks, function(inp)
             local bound = tbl[keybindKey]
             if bound and (inp.KeyCode == bound or inp.UserInputType == bound) then
-                tbl[key] = not tbl[key]
-                refresh()
+                tryToggle()
             end
         end)
     end
@@ -934,7 +965,7 @@ end
 
 local function addSlider(section, label, tbl, key, minVal, maxVal, step, suffix, onChanged)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 30)
+    row.Size = UDim2.new(1, 0, 0, 28)
     row.BackgroundTransparency = 1
     row.Parent = section
     registerSearch(row, label)
@@ -962,8 +993,8 @@ local function addSlider(section, label, tbl, key, minVal, maxVal, step, suffix,
 
     local track = Instance.new("TextButton")
     track.Size = UDim2.new(1, 0, 0, 5)
-    track.Position = UDim2.new(0, 0, 0, 20)
-    track.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+    track.Position = UDim2.new(0, 0, 0, 19)
+    track.BackgroundColor3 = Color3.fromRGB(36, 22, 26)
     track.BorderSizePixel = 0
     track.Text = ""
     track.AutoButtonColor = false
@@ -974,7 +1005,7 @@ local function addSlider(section, label, tbl, key, minVal, maxVal, step, suffix,
 
     local fill = Instance.new("Frame")
     fill.Size = UDim2.new(math.clamp((tbl[key] - minVal) / math.max(maxVal - minVal, 0.001), 0, 1), 0, 1, 0)
-    fill.BackgroundColor3 = Config.UI.Accent
+    fill.BackgroundColor3 = Config.UI.AccentBright
     fill.BorderSizePixel = 0
     fill.Parent = track
     local fc = Instance.new("UICorner")
@@ -1011,7 +1042,7 @@ local function addSlider(section, label, tbl, key, minVal, maxVal, step, suffix,
     end)
 end
 
-local function addDropdown(section, label, tbl, key, options, onChanged)
+local function addDropdown(section, label, tbl, key, options, onChanged, unsafeValues)
     local row = Instance.new("Frame")
     row.Size = UDim2.new(1, 0, 0, 36)
     row.BackgroundTransparency = 1
@@ -1024,8 +1055,8 @@ local function addDropdown(section, label, tbl, key, options, onChanged)
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 11
     lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.TextColor3 = Config.UI.Text
-    lbl.Text = label
+    lbl.TextColor3 = unsafeValues and Config.UI.UnsafeTag or Config.UI.Text
+    lbl.Text = unsafeValues and (label .. " (has [Unsafe])") or label
     lbl.Parent = row
 
     local btn = Instance.new("TextButton")
@@ -1042,7 +1073,6 @@ local function addDropdown(section, label, tbl, key, options, onChanged)
     local bc = Instance.new("UICorner")
     bc.CornerRadius = UDim.new(0, 3)
     bc.Parent = btn
-
     local bs = Instance.new("UIStroke")
     bs.Color = Config.UI.Border
     bs.Thickness = 1
@@ -1050,19 +1080,36 @@ local function addDropdown(section, label, tbl, key, options, onChanged)
 
     local idx = table.find(options, tbl[key]) or 1
     connect(btn.MouseButton1Click, function()
-        idx = (idx % #options) + 1
-        tbl[key] = options[idx]
-        btn.Text = tostring(tbl[key]) .. "  ▾"
-        if onChanged then pcall(onChanged, tbl[key]) end
+        local nextIdx = (idx % #options) + 1
+        local candidate = options[nextIdx]
+        if unsafeValues and Config.Settings.SafeMode and table.find(unsafeValues, candidate) then
+            notify("Safe Mode Active", candidate .. " is [Unsafe]. Skipping to next safe option.", 2.5)
+            nextIdx = (nextIdx % #options) + 1
+            candidate = options[nextIdx]
+        end
+        idx = nextIdx
+        tbl[key] = candidate
+        btn.Text = tostring(candidate) .. "  ▾"
+        if onChanged then pcall(onChanged, candidate) end
     end)
+
+    if unsafeValues then
+        table.insert(Runtime.UnsafeResetCallbacks, function()
+            if table.find(unsafeValues, tbl[key]) then
+                tbl[key] = options[1]
+                idx = 1
+                btn.Text = tostring(tbl[key]) .. "  ▾"
+            end
+        end)
+    end
 end
 
-local function addButton(section, label, onClick)
+local function addButton(section, label, onClick, isDanger)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 22)
-    btn.BackgroundColor3 = Config.UI.Bg
+    btn.Size = UDim2.new(1, 0, 0, 24)
+    btn.BackgroundColor3 = isDanger and Color3.fromRGB(115, 20, 32) or Config.UI.Bg
     btn.BorderSizePixel = 0
-    btn.Font = Enum.Font.GothamMedium
+    btn.Font = Enum.Font.GothamBold
     btn.TextSize = 11
     btn.TextColor3 = Config.UI.Text
     btn.Text = label
@@ -1070,11 +1117,10 @@ local function addButton(section, label, onClick)
     registerSearch(btn, label)
 
     local bc = Instance.new("UICorner")
-    bc.CornerRadius = UDim.new(0, 3)
+    bc.CornerRadius = UDim.new(0, 4)
     bc.Parent = btn
-
     local bs = Instance.new("UIStroke")
-    bs.Color = Config.UI.Border
+    bs.Color = isDanger and Config.UI.AccentBright or Config.UI.Border
     bs.Thickness = 1
     bs.Parent = btn
 
@@ -1117,58 +1163,52 @@ local function addTextBox(section, label, tbl, key, placeholder)
     tc.CornerRadius = UDim.new(0, 3)
     tc.Parent = tb
 
-    connect(tb.FocusLost, function()
-        tbl[key] = tb.Text
-    end)
+    connect(tb.FocusLost, function() tbl[key] = tb.Text end)
+    return tb
 end
 
--- Search bar filtering
 connect(SearchBox:GetPropertyChangedSignal("Text"), function()
     local q = string.lower(SearchBox.Text)
     for _, item in ipairs(Runtime.RegisteredControls) do
-        if q == "" then
-            item.Widget.Visible = true
-        else
-            item.Widget.Visible = string.find(item.Name, q, 1, true) ~= nil
-        end
+        item.Widget.Visible = (q == "") or (string.find(item.Name, q, 1, true) ~= nil)
     end
 end)
 
 -- ============================================================================
--- BUILD ALL 5 TABS & SECTIONS FROM SCREENSHOTS
+-- BUILD TABS
 -- ============================================================================
 
--- 1. MAIN TAB
+-- 1. MAIN
 local MainCols = createTab("Main", 3)
 
 local secLocal = createSection(MainCols[1], "Local Player")
 addToggle(secLocal, "Load distant player models", Config.Main, "LoadDistantModels")
-addToggle(secLocal, "Faster sprint", Config.Main, "FasterSprint", "FasterSprintKey")
-addToggle(secLocal, "Omni sprint", Config.Main, "OmniSprint", "OmniSprintKey")
-addToggle(secLocal, "No slowdown", Config.Main, "NoSlowdown", "NoSlowdownKey")
+addToggle(secLocal, "Faster sprint", Config.Main, "FasterSprint", "FasterSprintKey", nil, true)
+addToggle(secLocal, "Omni sprint", Config.Main, "OmniSprint", "OmniSprintKey", nil, true)
+addToggle(secLocal, "No slowdown", Config.Main, "NoSlowdown", "NoSlowdownKey", nil, true)
 addToggle(secLocal, "Auto sprint", Config.Main, "AutoSprint", "AutoSprintKey")
-addToggle(secLocal, "Instant lean", Config.Main, "InstantLean", "InstantLeanKey")
-addToggle(secLocal, "No jump cooldown", Config.Main, "NoJumpCooldown", "NoJumpCooldownKey")
-addToggle(secLocal, "Higher jump", Config.Main, "HigherJump", "HigherJumpKey")
-addToggle(secLocal, "Spider", Config.Main, "Spider", "SpiderKey")
-addToggle(secLocal, "A/D strafe", Config.Main, "ADStrafe", "ADStrafeKey")
+addToggle(secLocal, "Instant lean", Config.Main, "InstantLean", "InstantLeanKey", nil, true)
+addToggle(secLocal, "No jump cooldown", Config.Main, "NoJumpCooldown", "NoJumpCooldownKey", nil, true)
+addToggle(secLocal, "Higher jump", Config.Main, "HigherJump", "HigherJumpKey", nil, true)
+addToggle(secLocal, "Spider", Config.Main, "Spider", "SpiderKey", nil, true)
+addToggle(secLocal, "A/D strafe", Config.Main, "ADStrafe", "ADStrafeKey", nil, true)
 addToggle(secLocal, "No swimming blur", Config.Main, "NoSwimmingBlur", "NoSwimmingBlurKey")
-addToggle(secLocal, "Walk on water", Config.Main, "WalkOnWater", "WalkOnWaterKey")
+addToggle(secLocal, "Walk on water", Config.Main, "WalkOnWater", "WalkOnWaterKey", nil, true)
 addToggle(secLocal, "No screen mask", Config.Main, "NoScreenMask", "NoScreenMaskKey")
 addToggle(secLocal, "No mask sounds", Config.Main, "NoMaskSounds", "NoMaskSoundsKey")
 addToggle(secLocal, "Show compatible with item", Config.Main, "ShowCompatible", "ShowCompatibleKey")
 addToggle(secLocal, "Zoom on hold", Config.Main, "ZoomOnHold", "ZoomOnHoldKey")
 
 local secLooting = createSection(MainCols[1], "Looting")
-addToggle(secLooting, "Auto loot", Config.Main, "AutoLoot", "AutoLootKey")
+addToggle(secLooting, "Auto loot", Config.Main, "AutoLoot", "AutoLootKey", nil, true)
 addDropdown(secLooting, "Loot mode", Config.Main, "LootMode", {"Both", "Containers", "Dropped"})
-addToggle(secLooting, "Auto open containers", Config.Main, "AutoOpenContainers")
-addSlider(secLooting, "Detection range", Config.Main, "LootDetectionRange", 1, 25, 0.5, " Studs")
-addSlider(secLooting, "Loot delay", Config.Main, "LootDelay", 0, 2, 0.05, " s")
-addSlider(secLooting, "Pickup range", Config.Main, "PickupRange", 1, 25, 0.5, " Studs")
+addToggle(secLooting, "Auto open containers", Config.Main, "AutoOpenContainers", nil, nil, true)
+addSlider(secLooting, "Detection range", Config.Main, "LootDetectionRange", 1, 20, 0.5, " Studs")
+addSlider(secLooting, "Loot delay", Config.Main, "LootDelay", 0.1, 2, 0.05, " s")
+addSlider(secLooting, "Pickup range", Config.Main, "PickupRange", 1, 20, 0.5, " Studs")
 
 local secDropping = createSection(MainCols[2], "Dropping")
-addToggle(secDropping, "Auto drop", Config.Main, "AutoDrop", "AutoDropKey")
+addToggle(secDropping, "Auto drop", Config.Main, "AutoDrop", "AutoDropKey", nil, true)
 addDropdown(secDropping, "Drop categories", Config.Main, "DropCategories", {"None", "Ammo", "Food", "Misc", "All"})
 addDropdown(secDropping, "Always drop selected items", Config.Main, "AlwaysDropItems", {"None", "Bandage", "Water", "Scraps"})
 addDropdown(secDropping, "Never drop selected items", Config.Main, "NeverDropItems", {"None", "Keycard", "Medkit", "Primary"})
@@ -1178,7 +1218,7 @@ addToggle(secDropping, "Ignore equipped/hotbar items", Config.Main, "IgnoreEquip
 addToggle(secDropping, "Fast drop (double click)", Config.Main, "FastDrop", "FastDropKey")
 
 local secAntiHit = createSection(MainCols[2], "Anti Hit")
-addToggle(secAntiHit, "Anti hit (Underground)", Config.Main, "AntiHit", "AntiHitKey")
+addToggle(secAntiHit, "Anti hit (Underground)", Config.Main, "AntiHit", "AntiHitKey", nil, true)
 addSlider(secAntiHit, "Underground amount", Config.Main, "UndergroundAmount", 0, 5, 0.1, " Studs")
 addToggle(secAntiHit, "Attempt hide on seen", Config.Main, "AttemptHideOnSeen")
 addSlider(secAntiHit, "Detection range", Config.Main, "AntiHitRange", 5, 100, 1, " Studs")
@@ -1190,10 +1230,10 @@ addSlider(secQuickUse, "Wheel size", Config.Main, "WheelSize", 0.5, 2, 0.1, " x"
 
 local secSurvival = createSection(MainCols[3], "Survival")
 addToggle(secSurvival, "Gear warnings", Config.Main, "GearWarnings")
-addToggle(secSurvival, "Auto heal / treatment", Config.Main, "AutoHeal", "AutoHealKey")
-addToggle(secSurvival, "Auto eat", Config.Main, "AutoEat", "AutoEatKey")
+addToggle(secSurvival, "Auto heal / treatment", Config.Main, "AutoHeal", "AutoHealKey", nil, true)
+addToggle(secSurvival, "Auto eat", Config.Main, "AutoEat", "AutoEatKey", nil, true)
 addSlider(secSurvival, "Eat below", Config.Main, "EatBelow", 5, 95, 1, " %")
-addToggle(secSurvival, "Auto drink", Config.Main, "AutoDrink", "AutoDrinkKey")
+addToggle(secSurvival, "Auto drink", Config.Main, "AutoDrink", "AutoDrinkKey", nil, true)
 addSlider(secSurvival, "Drink below", Config.Main, "DrinkBelow", 5, 95, 1, " %")
 addDropdown(secSurvival, "Only eat/drink selected items", Config.Main, "OnlySelectedConsumables", {"All", "Safe Only", "Water/MRE"})
 addToggle(secSurvival, "Only consume while idle", Config.Main, "OnlyConsumeIdle")
@@ -1214,20 +1254,20 @@ addDropdown(secStaff, "Staff", Config.Main, "StaffTier", {"All staff", "Mods+", 
 local secServer = createSection(MainCols[3], "Server")
 addToggle(secServer, "Hide server stats", Config.Main, "HideServerStats")
 
--- 2. COMBAT TAB
+-- 2. COMBAT
 local CombatCols = createTab("Combat", 3)
 
 local secAimbot = createSection(CombatCols[1], "Aimbot")
 addToggle(secAimbot, "Enable aimbot", Config.Combat, "EnableAimbot", "EnableAimbotKey")
-addToggle(secAimbot, "Auto fire", Config.Combat, "AutoFire", "AutoFireKey")
-addDropdown(secAimbot, "Aim type", Config.Combat, "AimType", {"Silent", "Camera", "Mouse"})
+addToggle(secAimbot, "Auto fire", Config.Combat, "AutoFire", "AutoFireKey", nil, true)
+addDropdown(secAimbot, "Aim type", Config.Combat, "AimType", {"Camera", "Mouse", "Silent [Unsafe]"}, nil, {"Silent [Unsafe]"})
 addDropdown(secAimbot, "Activation", Config.Combat, "Activation", {"Hold", "Always", "Toggle"})
 addDropdown(secAimbot, "Target/hit part", Config.Combat, "HitPart", {"Head", "UpperTorso", "HumanoidRootPart", "Closest"})
 addSlider(secAimbot, "Silent hit chance", Config.Combat, "SilentHitChance", 1, 100, 1, " %")
 addToggle(secAimbot, "Visible hit part fallback", Config.Combat, "VisiblePartFallback")
-addToggle(secAimbot, "Auto lean peek", Config.Combat, "AutoLeanPeek", "AutoLeanPeekKey")
-addToggle(secAimbot, "Wall penetration", Config.Combat, "WallPenetration")
-addToggle(secAimbot, "Attempt force hit", Config.Combat, "AttemptForceHit", "AttemptForceHitKey")
+addToggle(secAimbot, "Auto lean peek", Config.Combat, "AutoLeanPeek", "AutoLeanPeekKey", nil, true)
+addToggle(secAimbot, "Wall penetration", Config.Combat, "WallPenetration", nil, nil, true)
+addToggle(secAimbot, "Attempt force hit", Config.Combat, "AttemptForceHit", "AttemptForceHitKey", nil, true)
 addToggle(secAimbot, "Movement prediction", Config.Combat, "MovementPrediction")
 addToggle(secAimbot, "Bullet drop offset", Config.Combat, "BulletDropOffset")
 addToggle(secAimbot, "Ballistics", Config.Combat, "Ballistics")
@@ -1235,30 +1275,28 @@ addToggle(secAimbot, "Ballistics", Config.Combat, "Ballistics")
 local secFeedback = createSection(CombatCols[1], "Shot Feedback")
 addToggle(secFeedback, "Custom hit sounds", Config.Combat, "CustomHitSounds")
 addDropdown(secFeedback, "Sound", Config.Combat, "HitSound", {"Cod 1", "Bell", "Rust", "Skeet"})
-addButton(secFeedback, "Preview hit sound", function()
-    playHitSound(Config.Combat.HitSound)
-end)
+addButton(secFeedback, "Preview hit sound", function() playHitSound(Config.Combat.HitSound) end)
 addToggle(secFeedback, "Silent shot notifications", Config.Combat, "SilentShotNotifications")
 
 local secFOV = createSection(CombatCols[2], "FOV Settings")
 addToggle(secFOV, "Show FOV circle", Config.Combat, "ShowFOVCircle")
 addToggle(secFOV, "Show snaplines", Config.Combat, "ShowSnaplines")
 addDropdown(secFOV, "FOV circle position", Config.Combat, "FOVPosition", {"Mouse", "Center"})
-addSlider(secFOV, "FOV radius", Config.Combat, "FOVRadius", 20, 600, 5, " px")
+addSlider(secFOV, "FOV radius", Config.Combat, "FOVRadius", 20, 500, 5, " px")
 addToggle(secFOV, "Filled circle", Config.Combat, "FilledCircle")
 addSlider(secFOV, "Thickness", Config.Combat, "FOVThickness", 1, 5, 0.5, "")
-addSlider(secFOV, "Sides", Config.Combat, "FOVSides", 8, 64, 1, "")
+addSlider(secFOV, "Sides", Config.Combat, "FOVSides", 12, 64, 2, "")
 
 local secKnife = createSection(CombatCols[2], "Knife Aura")
-addToggle(secKnife, "Knife aura", Config.Combat, "KnifeAura", "KnifeAuraKey")
+addToggle(secKnife, "Knife aura", Config.Combat, "KnifeAura", "KnifeAuraKey", nil, true)
 addToggle(secKnife, "Include NPCs", Config.Combat, "KnifeIncludeNPCs")
-addDropdown(secKnife, "Attack type", Config.Combat, "KnifeAttackType", {"Silent", "Swing"})
+addDropdown(secKnife, "Attack type", Config.Combat, "KnifeAttackType", {"Swing", "Silent"})
 addSlider(secKnife, "Target range", Config.Combat, "KnifeRange", 3, 25, 1, " ft")
 addToggle(secKnife, "Skip friendly players", Config.Combat, "SkipFriendlyPlayers")
 
 local secTracers = createSection(CombatCols[2], "Weapon Tracers")
 addToggle(secTracers, "Weapon tracers", Config.Combat, "WeaponTracers")
-addDropdown(secTracers, "Style", Config.Combat, "TracerStyle", {"Electricity", "Beam", "Line"})
+addDropdown(secTracers, "Style", Config.Combat, "TracerStyle", {"Line", "Beam", "Electricity"})
 addToggle(secTracers, "Only show when target is hit", Config.Combat, "TracerOnlyOnHit")
 
 local secViewer = createSection(CombatCols[3], "Target Viewer")
@@ -1269,26 +1307,26 @@ addDropdown(secViewer, "Viewer position", Config.Combat, "ViewerPosition", {"Lef
 addSlider(secViewer, "Viewer scale", Config.Combat, "ViewerScale", 0.5, 2, 0.1, " x")
 
 local secGunMods = createSection(CombatCols[3], "Gun Mods")
-addToggle(secGunMods, "No recoil", Config.Combat, "NoRecoil", "NoRecoilKey")
-addToggle(secGunMods, "No sway", Config.Combat, "NoSway", "NoSwayKey")
-addToggle(secGunMods, "No movement bob", Config.Combat, "NoMovementBob", "NoMovementBobKey")
-addToggle(secGunMods, "No spread", Config.Combat, "NoSpread", "NoSpreadKey")
-addToggle(secGunMods, "No bullet drop", Config.Combat, "NoBulletDrop", "NoBulletDropKey")
-addToggle(secGunMods, "Auto refill magazines", Config.Combat, "AutoRefillMags", "AutoRefillMagsKey")
-addToggle(secGunMods, "Instant aim", Config.Combat, "InstantAim", "InstantAimKey")
-addToggle(secGunMods, "Fast equip", Config.Combat, "FastEquip", "FastEquipKey")
-addToggle(secGunMods, "Unlock fire modes", Config.Combat, "UnlockFireModes", "UnlockFireModesKey")
-addToggle(secGunMods, "Fire rate override", Config.Combat, "FireRateOverride", "FireRateOverrideKey")
-addToggle(secGunMods, "Spoof ADS attachments", Config.Combat, "SpoofADSAttachments", "SpoofADSAttachmentsKey")
+addToggle(secGunMods, "No recoil", Config.Combat, "NoRecoil", "NoRecoilKey", nil, true)
+addToggle(secGunMods, "No sway", Config.Combat, "NoSway", "NoSwayKey", nil, true)
+addToggle(secGunMods, "No movement bob", Config.Combat, "NoMovementBob", "NoMovementBobKey", nil, true)
+addToggle(secGunMods, "No spread", Config.Combat, "NoSpread", "NoSpreadKey", nil, true)
+addToggle(secGunMods, "No bullet drop", Config.Combat, "NoBulletDrop", "NoBulletDropKey", nil, true)
+addToggle(secGunMods, "Auto refill magazines", Config.Combat, "AutoRefillMags", "AutoRefillMagsKey", nil, true)
+addToggle(secGunMods, "Instant aim", Config.Combat, "InstantAim", "InstantAimKey", nil, true)
+addToggle(secGunMods, "Fast equip", Config.Combat, "FastEquip", "FastEquipKey", nil, true)
+addToggle(secGunMods, "Unlock fire modes", Config.Combat, "UnlockFireModes", "UnlockFireModesKey", nil, true)
+addToggle(secGunMods, "Fire rate override", Config.Combat, "FireRateOverride", "FireRateOverrideKey", nil, true)
+addToggle(secGunMods, "Spoof ADS attachments", Config.Combat, "SpoofADSAttachments", "SpoofADSAttachmentsKey", nil, true)
 
--- 3. WORLD OPTIONS TAB
-local WorldCols = createTab("World Options", 3)
+-- 3. WORLD
+local WorldCols = createTab("World", 3)
 
 local secBoxESP = createSection(WorldCols[1], "Box ESP")
 addToggle(secBoxESP, "Enable esp", Config.World, "EnableESP", "EnableESPKey")
 addDropdown(secBoxESP, "Box type", Config.World, "BoxType", {"2D boxes", "3D boxes"})
 addToggle(secBoxESP, "Include NPCs", Config.World, "IncludeNPCs")
-addSlider(secBoxESP, "Render distance", Config.World, "RenderDistance", 100, 6000, 50, " Studs")
+addSlider(secBoxESP, "Render distance", Config.World, "RenderDistance", 100, 5000, 50, " Studs")
 addToggle(secBoxESP, "Visible check", Config.World, "VisibleCheck")
 addToggle(secBoxESP, "Bounding boxes", Config.World, "BoundingBoxes")
 addToggle(secBoxESP, "Corner boxes", Config.World, "CornerBoxes")
@@ -1350,7 +1388,7 @@ addSlider(secMap, "Map range", Config.World, "MapRange", 100, 2000, 50, " Studs"
 addSlider(secMap, "Map size", Config.World, "MapSize", 120, 400, 10, "")
 addSlider(secMap, "Map transparency", Config.World, "MapTransparency", 0, 1, 0.05, "")
 
--- 4. LOOTING ESP TAB
+-- 4. LOOTING ESP
 local LootCols = createTab("Looting ESP", 2)
 
 local secItemESP = createSection(LootCols[1], "Item ESP")
@@ -1387,7 +1425,7 @@ addToggle(secDisplay, "Show names", Config.LootingESP, "ShowNames")
 addToggle(secDisplay, "Show stack counts", Config.LootingESP, "ShowStackCounts")
 addDropdown(secDisplay, "Display mode", Config.LootingESP, "DisplayMode", {"Text", "Image", "Both"})
 addSlider(secDisplay, "Image size", Config.LootingESP, "ImageSize", 12, 48, 2, "")
-addSlider(secDisplay, "Marker limit", Config.LootingESP, "MarkerLimit", 10, 200, 5, "")
+addSlider(secDisplay, "Marker limit", Config.LootingESP, "MarkerLimit", 10, 150, 5, "")
 addSlider(secDisplay, "Text size", Config.LootingESP, "TextSize", 10, 22, 1, "")
 addToggle(secDisplay, "Show distance", Config.LootingESP, "ShowDistance")
 addToggle(secDisplay, "Show container / body contents", Config.LootingESP, "ShowContents")
@@ -1397,12 +1435,9 @@ local secWarnNav = createSection(LootCols[2], "Warnings & Navigation")
 addToggle(secWarnNav, "Hazard proximity warnings", Config.LootingESP, "HazardWarnings", "HazardWarningsKey")
 addSlider(secWarnNav, "Hazard warning distance", Config.LootingESP, "HazardWarningDistance", 20, 400, 10, " Studs")
 
--- 5. SKIN CHANGER TAB
-local SkinCols = createTab("Skin changer", 2)
-
-local applySkins -- forward declaration
-local loadCustomModel
-local restoreCustomModel
+-- 5. SKINS
+local SkinCols = createTab("Skins", 2)
+local applySkins, loadCustomModel, restoreCustomModel
 
 local secSkin = createSection(SkinCols[1], "Skin Changer")
 addToggle(secSkin, "Enable skin changer", Config.Skins, "EnableSkinChanger", "EnableSkinChangerKey", function() applySkins() end)
@@ -1420,25 +1455,120 @@ addSlider(secCustomModel, "Part scale", Config.Skins, "PartScale", 0.2, 3, 0.1, 
 addSlider(secCustomModel, "Height offset", Config.Skins, "HeightOffset", -5, 5, 0.2, "")
 addButton(secCustomModel, "Restore original model", function() restoreCustomModel() end)
 
+-- 6. SETTINGS & CONFIGS TAB
+local SettingsCols = createTab("Settings", 2)
+
+local secSafety = createSection(SettingsCols[1], "Safety & Session")
+addToggle(secSafety, "Safe mode", Config.Settings, "SafeMode", nil, function(on)
+    SafeModeBadge.Text = on and "SAFE MODE: ON" or "SAFE MODE: OFF"
+    SafeModeBadge.TextColor3 = on and Color3.fromRGB(95, 220, 125) or Config.UI.UnsafeTag
+    if on then
+        for _, resetFn in ipairs(Runtime.UnsafeResetCallbacks) do
+            pcall(resetFn)
+        end
+        notify("Safe Mode ON", "All [Unsafe] features disabled.", 2.5)
+    else
+        notify("Safe Mode OFF", "[Unsafe] features unlocked. Use with caution.", 3)
+    end
+end)
+addButton(secSafety, "Unload cheat", function()
+    if _G.__K1NGCHEEF_CLEANUP then
+        _G.__K1NGCHEEF_CLEANUP()
+    end
+end, true)
+
+local secConfigs = createSection(SettingsCols[2], "Config Manager")
+addTextBox(secConfigs, "Config name", Config.Settings, "ConfigNameInput", "default")
+
+local function saveConfig(name)
+    if not Env.WriteFile then
+        notify("Config", "writefile not available in executor.", 3)
+        return
+    end
+    local clean = tostring(name):gsub("[^%w_%-]", "")
+    if clean == "" then clean = "default" end
+    local payload = {
+        Main = Config.Main,
+        Combat = Config.Combat,
+        World = Config.World,
+        LootingESP = Config.LootingESP,
+        Skins = Config.Skins,
+        SafeMode = Config.Settings.SafeMode,
+    }
+    local ok, encoded = pcall(HttpService.JSONEncode, HttpService, payload)
+    if ok then
+        pcall(Env.WriteFile, CONFIG_DIR .. "/" .. clean .. ".json", encoded)
+        notify("Config Saved", clean .. ".json", 2.5)
+    end
+end
+
+local function loadConfig(name)
+    if not Env.ReadFile or not Env.IsFile then
+        notify("Config", "readfile not available in executor.", 3)
+        return
+    end
+    local clean = tostring(name):gsub("[^%w_%-]", "")
+    local path = CONFIG_DIR .. "/" .. clean .. ".json"
+    if not Env.IsFile(path) then
+        notify("Config", "File not found: " .. clean .. ".json", 2.5)
+        return
+    end
+    local ok, decoded = pcall(function()
+        return HttpService:JSONDecode(Env.ReadFile(path))
+    end)
+    if ok and typeof(decoded) == "table" then
+        for _, sectionName in ipairs({"Main", "Combat", "World", "LootingESP", "Skins"}) do
+            if typeof(decoded[sectionName]) == "table" then
+                for k, v in pairs(decoded[sectionName]) do
+                    if Config[sectionName][k] ~= nil then
+                        Config[sectionName][k] = v
+                    end
+                end
+            end
+        end
+        if typeof(decoded.SafeMode) == "boolean" then
+            Config.Settings.SafeMode = decoded.SafeMode
+        end
+        if Config.Settings.SafeMode then
+            for _, resetFn in ipairs(Runtime.UnsafeResetCallbacks) do
+                pcall(resetFn)
+            end
+        end
+        for _, ref in ipairs(Runtime.ToggleRefreshers) do
+            pcall(ref)
+        end
+        notify("Config Loaded", clean .. ".json", 2.5)
+    end
+end
+
+addButton(secConfigs, "Save config", function() saveConfig(Config.Settings.ConfigNameInput) end)
+addButton(secConfigs, "Load config", function() loadConfig(Config.Settings.ConfigNameInput) end)
+addButton(secConfigs, "Delete config", function()
+    if Env.DelFile and Env.IsFile then
+        local clean = tostring(Config.Settings.ConfigNameInput):gsub("[^%w_%-]", "")
+        local path = CONFIG_DIR .. "/" .. clean .. ".json"
+        if Env.IsFile(path) then
+            pcall(Env.DelFile, path)
+            notify("Config Deleted", clean .. ".json", 2)
+        end
+    end
+end)
+
 switchTab("Main")
 
 -- ============================================================================
--- TARGET VIEWER & HUD STAT OVERLAYS
+-- TARGET VIEWER & HUD STATS
 -- ============================================================================
 local TargetViewerFrame = Instance.new("Frame")
-TargetViewerFrame.Size = UDim2.new(0, 210, 0, 120)
-TargetViewerFrame.Position = UDim2.new(0, 20, 0.5, -60)
+TargetViewerFrame.Size = UDim2.new(0, 210, 0, 110)
+TargetViewerFrame.Position = UDim2.new(0, 20, 0.5, -55)
 TargetViewerFrame.BackgroundColor3 = Config.UI.Panel
 TargetViewerFrame.BorderSizePixel = 0
 TargetViewerFrame.Visible = false
 TargetViewerFrame.Parent = GuiRoot
-local tvc = Instance.new("UICorner")
-tvc.CornerRadius = UDim.new(0, 4)
-tvc.Parent = TargetViewerFrame
-local tvs = Instance.new("UIStroke")
+Instance.new("UICorner", TargetViewerFrame).CornerRadius = UDim.new(0, 5)
+local tvs = Instance.new("UIStroke", TargetViewerFrame)
 tvs.Color = Config.UI.Accent
-tvs.Thickness = 1
-tvs.Parent = TargetViewerFrame
 
 local TVTitle = Instance.new("TextLabel")
 TVTitle.Size = UDim2.new(1, -12, 0, 20)
@@ -1448,11 +1578,10 @@ TVTitle.Font = Enum.Font.GothamBold
 TVTitle.TextSize = 12
 TVTitle.TextXAlignment = Enum.TextXAlignment.Left
 TVTitle.TextColor3 = Config.UI.Text
-TVTitle.Text = "Target"
 TVTitle.Parent = TargetViewerFrame
 
 local TVHealthBg = Instance.new("Frame")
-TVHealthBg.Size = UDim2.new(1, -12, 0, 8)
+TVHealthBg.Size = UDim2.new(1, -12, 0, 7)
 TVHealthBg.Position = UDim2.new(0, 6, 0, 26)
 TVHealthBg.BackgroundColor3 = Config.UI.Bg
 TVHealthBg.BorderSizePixel = 0
@@ -1460,13 +1589,13 @@ TVHealthBg.Parent = TargetViewerFrame
 
 local TVHealthFill = Instance.new("Frame")
 TVHealthFill.Size = UDim2.new(1, 0, 1, 0)
-TVHealthFill.BackgroundColor3 = Color3.fromRGB(70, 235, 110)
+TVHealthFill.BackgroundColor3 = Config.UI.AccentBright
 TVHealthFill.BorderSizePixel = 0
 TVHealthFill.Parent = TVHealthBg
 
 local TVItems = Instance.new("TextLabel")
-TVItems.Size = UDim2.new(1, -12, 1, -40)
-TVItems.Position = UDim2.new(0, 6, 0, 38)
+TVItems.Size = UDim2.new(1, -12, 1, -38)
+TVItems.Position = UDim2.new(0, 6, 0, 36)
 TVItems.BackgroundTransparency = 1
 TVItems.Font = Enum.Font.Gotham
 TVItems.TextSize = 11
@@ -1474,25 +1603,22 @@ TVItems.TextXAlignment = Enum.TextXAlignment.Left
 TVItems.TextYAlignment = Enum.TextYAlignment.Top
 TVItems.TextWrapped = true
 TVItems.TextColor3 = Config.UI.SubText
-TVItems.Text = ""
 TVItems.Parent = TargetViewerFrame
 
 local HudStatsLabel = Instance.new("TextLabel")
-HudStatsLabel.Size = UDim2.new(0, 220, 0, 40)
-HudStatsLabel.Position = UDim2.new(0, 16, 1, -56)
+HudStatsLabel.Size = UDim2.new(0, 190, 0, 32)
+HudStatsLabel.Position = UDim2.new(0, 16, 1, -48)
 HudStatsLabel.BackgroundColor3 = Config.UI.Panel
-HudStatsLabel.BackgroundTransparency = 0.25
+HudStatsLabel.BackgroundTransparency = 0.2
 HudStatsLabel.Font = Enum.Font.GothamBold
 HudStatsLabel.TextSize = 12
 HudStatsLabel.TextColor3 = Config.UI.Text
 HudStatsLabel.Visible = false
 HudStatsLabel.Parent = GuiRoot
-local hsc = Instance.new("UICorner")
-hsc.CornerRadius = UDim.new(0, 4)
-hsc.Parent = HudStatsLabel
+Instance.new("UICorner", HudStatsLabel).CornerRadius = UDim.new(0, 4)
 
 -- ============================================================================
--- COMBAT ENGINE (AIMBOT, SILENT HOOKS, GUN MODS, KNIFE AURA, TRACERS)
+-- COMBAT ENGINE (O(1) CACHED SILENT HOOK + SMOOTH CAMERA/MOUSE AIM)
 -- ============================================================================
 local function getAimAnchor()
     if Config.Combat.FOVPosition == "Center" then
@@ -1505,16 +1631,13 @@ local function getTargetPart(model)
     if Config.Combat.HitPart == "Closest" then
         local anchor = getAimAnchor()
         local bestPart, bestD = nil, math.huge
-        for _, name in ipairs({"Head", "UpperTorso", "HumanoidRootPart", "LowerTorso"}) do
+        for _, name in ipairs({"Head", "UpperTorso", "HumanoidRootPart"}) do
             local p = model:FindFirstChild(name)
             if p and p:IsA("BasePart") then
                 local sp, vis = Camera:WorldToViewportPoint(p.Position)
                 if vis and sp.Z > 0 then
                     local d = (Vector2.new(sp.X, sp.Y) - anchor).Magnitude
-                    if d < bestD then
-                        bestD = d
-                        bestPart = p
-                    end
+                    if d < bestD then bestD, bestPart = d, p end
                 end
             end
         end
@@ -1524,12 +1647,8 @@ local function getTargetPart(model)
         or model:FindFirstChild("Head")
         or model:FindFirstChild("HumanoidRootPart")
     if p and Config.Combat.VisiblePartFallback and not hasLineOfSight(p, model) then
-        for _, altName in ipairs({"UpperTorso", "HumanoidRootPart", "LeftUpperArm", "RightUpperArm"}) do
-            local alt = model:FindFirstChild(altName)
-            if alt and alt:IsA("BasePart") and hasLineOfSight(alt, model) then
-                return alt
-            end
-        end
+        local alt = model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart")
+        if alt and hasLineOfSight(alt, model) then return alt end
     end
     return p
 end
@@ -1537,17 +1656,14 @@ end
 local function computePredictedPosition(part, model)
     local pos = part.Position
     local dist = (pos - Camera.CFrame.Position).Magnitude
-    local bulletSpeed = 1600
-    local travelTime = dist / bulletSpeed
+    local travelTime = dist / 1600
     if Config.Combat.MovementPrediction then
         local root = model:FindFirstChild("HumanoidRootPart") or part
         pos = pos + (root.AssemblyLinearVelocity * travelTime)
     end
-    if Config.Combat.BulletDropOffset or Config.Combat.Ballistics then
-        if not Config.Combat.NoBulletDrop then
-            local gravity = Workspace.Gravity or 196.2
-            pos = pos + Vector3.new(0, 0.5 * gravity * travelTime * travelTime * 0.25, 0)
-        end
+    if (Config.Combat.BulletDropOffset or Config.Combat.Ballistics) and not Config.Combat.NoBulletDrop then
+        local gravity = Workspace.Gravity or 196.2
+        pos = pos + Vector3.new(0, 0.5 * gravity * travelTime * travelTime * 0.25, 0)
     end
     return pos
 end
@@ -1559,19 +1675,16 @@ local function findBestAimTarget()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and not isFriendly(plr) then
             local char = plr.Character
-            local valid = isValidHumanoidModel(char, false)
-            if valid then
+            if isValidHumanoidModel(char) then
                 local part = getTargetPart(char)
                 if part then
                     local sp, vis = Camera:WorldToViewportPoint(part.Position)
                     if vis and sp.Z > 0 then
                         local d = (Vector2.new(sp.X, sp.Y) - anchor).Magnitude
-                        if d < bestDist then
-                            if Config.Combat.WallPenetration or hasLineOfSight(part, char) then
-                                bestDist = d
-                                bestPart = part
-                                bestModel = char
-                            end
+                        if d < bestDist and (Config.Combat.WallPenetration or hasLineOfSight(part, char)) then
+                            bestDist = d
+                            bestPart = part
+                            bestModel = char
                         end
                     end
                 end
@@ -1581,112 +1694,32 @@ local function findBestAimTarget()
     return bestPart, bestModel
 end
 
-local function spawnTracer(fromPos, toPos)
-    if not Config.Combat.WeaponTracers then return end
-    if Config.Combat.TracerStyle == "Line" then
-        local line = newDrawing("Line", {
-            Color = Config.Combat.TracerColor,
-            Thickness = 1.5,
-            Transparency = 1,
-            Visible = true,
-        })
-        if line then
-            local conn
-            local t0 = os.clock()
-            conn = RunService.RenderStepped:Connect(function()
-                local dt = os.clock() - t0
-                if dt > 0.35 or Runtime.Unloaded then
-                    conn:Disconnect()
-                    safeRemoveDrawing(line)
-                    return
-                end
-                local p1, v1 = Camera:WorldToViewportPoint(fromPos)
-                local p2, v2 = Camera:WorldToViewportPoint(toPos)
-                if v1 and v2 then
-                    line.From = Vector2.new(p1.X, p1.Y)
-                    line.To = Vector2.new(p2.X, p2.Y)
-                    line.Transparency = 1 - (dt / 0.35)
-                    line.Visible = true
-                else
-                    line.Visible = false
-                end
-            end)
-        end
-    else
-        local p0 = Instance.new("Part")
-        p0.Anchored = true
-        p0.CanCollide = false
-        p0.Transparency = 1
-        p0.Size = Vector3.new(0.1, 0.1, 0.1)
-        p0.Position = fromPos
-        p0.Parent = Workspace
-
-        local p1 = Instance.new("Part")
-        p1.Anchored = true
-        p1.CanCollide = false
-        p1.Transparency = 1
-        p1.Size = Vector3.new(0.1, 0.1, 0.1)
-        p1.Position = toPos
-        p1.Parent = Workspace
-
-        local a0 = Instance.new("Attachment", p0)
-        local a1 = Instance.new("Attachment", p1)
-        local beam = Instance.new("Beam")
-        beam.Attachment0 = a0
-        beam.Attachment1 = a1
-        beam.Color = ColorSequence.new(Config.Combat.TracerColor)
-        beam.Width0 = Config.Combat.TracerStyle == "Electricity" and 0.18 or 0.08
-        beam.Width1 = 0.05
-        beam.LightEmission = 1
-        beam.Parent = p0
-
-        task.delay(0.35, function()
-            pcall(function()
-                p0:Destroy()
-                p1:Destroy()
-            end)
-        end)
-    end
-end
-
--- Silent Aim hook via hookmetamethod (Potassium supported)
+-- O(1) Silent Aim Hook (reads CachedTargetPart updated on RenderStepped — zero lag!)
 if Env.HookMeta and Env.GetNamecall then
     local oldNamecall
-    local okHook = pcall(function()
+    pcall(function()
         oldNamecall = Env.HookMeta(game, "__namecall", Env.NewCClosure(function(self, ...)
             if Runtime.Unloaded then
                 return oldNamecall(self, ...)
             end
-            local method = Env.GetNamecall()
-            if Config.Combat.EnableAimbot and Config.Combat.AimType == "Silent" then
-                local active = (Config.Combat.Activation == "Always")
-                    or (Config.Combat.Activation == "Hold" and Runtime.AimHolding)
-                    or (Config.Combat.Activation == "Toggle" and Runtime.AimToggleState)
+            if self == Workspace and Config.Combat.EnableAimbot and Config.Combat.AimType == "Silent [Unsafe]" and not Config.Settings.SafeMode then
+                local method = Env.GetNamecall()
+                if method == "Raycast" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay" then
+                    local tPart, tModel = Runtime.CachedTargetPart, Runtime.CachedTargetModel
+                    local active = (Config.Combat.Activation == "Always")
+                        or (Config.Combat.Activation == "Hold" and Runtime.AimHolding)
+                        or (Config.Combat.Activation == "Toggle" and Runtime.AimToggleState)
 
-                if active and not (Env.CheckCaller and Env.CheckCaller()) then
-                    if (method == "Raycast" and self == Workspace) or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay" then
-                        local targetPart, targetModel = findBestAimTarget()
-                        if targetPart and targetModel and math.random(1, 100) <= Config.Combat.SilentHitChance then
+                    if active and tPart and tModel and not (Env.CheckCaller and Env.CheckCaller()) then
+                        if math.random(1, 100) <= Config.Combat.SilentHitChance then
                             local args = { ... }
-                            local predicted = computePredictedPosition(targetPart, targetModel)
+                            local predicted = computePredictedPosition(tPart, tModel)
                             if method == "Raycast" and typeof(args[1]) == "Vector3" and typeof(args[2]) == "Vector3" then
-                                local origin = args[1]
-                                local newDir = (predicted - origin).Unit * args[2].Magnitude
-                                args[2] = newDir
-                                task.spawn(function()
-                                    spawnTracer(origin, predicted)
-                                    if Config.Combat.CustomHitSounds then
-                                        playHitSound(Config.Combat.HitSound)
-                                    end
-                                    if Config.Combat.SilentShotNotifications then
-                                        notify("Silent Hit", targetModel.Name .. " (" .. targetPart.Name .. ")", 1.5)
-                                    end
-                                end)
+                                args[2] = (predicted - args[1]).Unit * args[2].Magnitude
                                 return oldNamecall(self, table.unpack(args))
                             elseif typeof(args[1]) == "Ray" then
-                                local origin = args[1].Origin
-                                local len = args[1].Direction.Magnitude
-                                args[1] = Ray.new(origin, (predicted - origin).Unit * len)
+                                local orig = args[1].Origin
+                                args[1] = Ray.new(orig, (predicted - orig).Unit * args[1].Direction.Magnitude)
                                 return oldNamecall(self, table.unpack(args))
                             end
                         end
@@ -1696,105 +1729,128 @@ if Env.HookMeta and Env.GetNamecall then
             return oldNamecall(self, ...)
         end))
     end)
-    if not okHook then
-        -- Fallback gracefully to Camera/Mouse aim if __namecall is unavailable
-    end
 end
 
--- Gun Mods Scanner (getgc)
+-- One-shot Gun Mods Scanner (only scans GC once, never in a loop)
 local function applyGunMods()
-    if not Env.GetGC then return end
+    if Config.Settings.SafeMode then return end
     local anyMod = Config.Combat.NoRecoil or Config.Combat.NoSway or Config.Combat.NoMovementBob
         or Config.Combat.NoSpread or Config.Combat.NoBulletDrop or Config.Combat.InstantAim
         or Config.Combat.FastEquip or Config.Combat.UnlockFireModes or Config.Combat.FireRateOverride
+    if not anyMod or not Env.GetGC then return end
 
-    if not anyMod then return end
-
-    pcall(function()
-        for _, v in ipairs(Env.GetGC(true)) do
-            if typeof(v) == "table" and not Runtime.PatchedWeapons[v] then
-                local looksLikeWeapon = rawget(v, "Recoil") ~= nil or rawget(v, "Spread") ~= nil
-                    or rawget(v, "FireRate") ~= nil or rawget(v, "BulletDrop") ~= nil
-                    or rawget(v, "AimTime") ~= nil
-                if looksLikeWeapon then
-                    Runtime.OriginalGunStats[v] = {}
-                    for k, val in pairs(v) do
-                        if typeof(val) == "number" or typeof(val) == "Vector2" or typeof(val) == "table" then
-                            Runtime.OriginalGunStats[v][k] = val
+    if not Runtime.GCScanned then
+        Runtime.GCScanned = true
+        task.spawn(function()
+            pcall(function()
+                local list = Env.GetGC(true)
+                for i = 1, #list do
+                    local v = list[i]
+                    if typeof(v) == "table" and not Runtime.PatchedWeapons[v] then
+                        if rawget(v, "Recoil") ~= nil or rawget(v, "Spread") ~= nil or rawget(v, "FireRate") ~= nil then
+                            Runtime.OriginalGunStats[v] = {
+                                Recoil = rawget(v, "Recoil"),
+                                RecoilX = rawget(v, "RecoilX"),
+                                RecoilY = rawget(v, "RecoilY"),
+                                Sway = rawget(v, "Sway"),
+                                Bob = rawget(v, "Bob"),
+                                Spread = rawget(v, "Spread"),
+                                BulletDrop = rawget(v, "BulletDrop"),
+                                AimTime = rawget(v, "AimTime"),
+                                EquipTime = rawget(v, "EquipTime"),
+                                FireRate = rawget(v, "FireRate"),
+                            }
+                            Runtime.PatchedWeapons[v] = true
                         end
                     end
-                    Runtime.PatchedWeapons[v] = true
+                    if i % 25000 == 0 then task.wait() end
                 end
-            end
-        end
+            end)
+        end)
+    end
 
-        for tbl, orig in pairs(Runtime.OriginalGunStats) do
-            if Config.Combat.NoRecoil then
-                if rawget(tbl, "Recoil") ~= nil then tbl.Recoil = 0 end
-                if rawget(tbl, "RecoilX") ~= nil then tbl.RecoilX = 0 end
-                if rawget(tbl, "RecoilY") ~= nil then tbl.RecoilY = 0 end
-                if rawget(tbl, "CameraRecoil") ~= nil then tbl.CameraRecoil = 0 end
-            elseif orig.Recoil ~= nil then
-                tbl.Recoil = orig.Recoil
-            end
-
-            if Config.Combat.NoSway and rawget(tbl, "Sway") ~= nil then
-                tbl.Sway = 0
-            elseif orig.Sway ~= nil then
-                tbl.Sway = orig.Sway
-            end
-
-            if Config.Combat.NoMovementBob and rawget(tbl, "Bob") ~= nil then
-                tbl.Bob = 0
-            elseif orig.Bob ~= nil then
-                tbl.Bob = orig.Bob
-            end
-
-            if Config.Combat.NoSpread and rawget(tbl, "Spread") ~= nil then
-                tbl.Spread = 0
-            elseif orig.Spread ~= nil then
-                tbl.Spread = orig.Spread
-            end
-
-            if Config.Combat.NoBulletDrop and rawget(tbl, "BulletDrop") ~= nil then
-                tbl.BulletDrop = 0
-            elseif orig.BulletDrop ~= nil then
-                tbl.BulletDrop = orig.BulletDrop
-            end
-
-            if Config.Combat.InstantAim and rawget(tbl, "AimTime") ~= nil then
-                tbl.AimTime = 0.01
-            elseif orig.AimTime ~= nil then
-                tbl.AimTime = orig.AimTime
-            end
-
-            if Config.Combat.FastEquip and rawget(tbl, "EquipTime") ~= nil then
-                tbl.EquipTime = 0.01
-            elseif orig.EquipTime ~= nil then
-                tbl.EquipTime = orig.EquipTime
-            end
-
-            if Config.Combat.FireRateOverride and rawget(tbl, "FireRate") ~= nil then
-                tbl.FireRate = math.max(orig.FireRate or 600, 1200)
-            elseif orig.FireRate ~= nil then
-                tbl.FireRate = orig.FireRate
-            end
-
-            if Config.Combat.UnlockFireModes and rawget(tbl, "FireModes") ~= nil then
-                tbl.FireModes = {"Auto", "Burst", "Semi"}
-            end
-        end
-    end)
+    for tbl, orig in pairs(Runtime.OriginalGunStats) do
+        if Config.Combat.NoRecoil then
+            if orig.Recoil ~= nil then tbl.Recoil = 0 end
+            if orig.RecoilX ~= nil then tbl.RecoilX = 0 end
+            if orig.RecoilY ~= nil then tbl.RecoilY = 0 end
+        elseif orig.Recoil ~= nil then tbl.Recoil = orig.Recoil end
+        if Config.Combat.NoSway and orig.Sway ~= nil then tbl.Sway = 0 elseif orig.Sway ~= nil then tbl.Sway = orig.Sway end
+        if Config.Combat.NoMovementBob and orig.Bob ~= nil then tbl.Bob = 0 elseif orig.Bob ~= nil then tbl.Bob = orig.Bob end
+        if Config.Combat.NoSpread and orig.Spread ~= nil then tbl.Spread = 0 elseif orig.Spread ~= nil then tbl.Spread = orig.Spread end
+        if Config.Combat.NoBulletDrop and orig.BulletDrop ~= nil then tbl.BulletDrop = 0 elseif orig.BulletDrop ~= nil then tbl.BulletDrop = orig.BulletDrop end
+        if Config.Combat.InstantAim and orig.AimTime ~= nil then tbl.AimTime = 0.02 elseif orig.AimTime ~= nil then tbl.AimTime = orig.AimTime end
+        if Config.Combat.FastEquip and orig.EquipTime ~= nil then tbl.EquipTime = 0.02 elseif orig.EquipTime ~= nil then tbl.EquipTime = orig.EquipTime end
+        if Config.Combat.FireRateOverride and orig.FireRate ~= nil then tbl.FireRate = math.max(orig.FireRate or 600, 1100) elseif orig.FireRate ~= nil then tbl.FireRate = orig.FireRate end
+    end
 end
 
 -- ============================================================================
--- SKIN CHANGER & CUSTOM MODELS
+-- EVENT-DRIVEN LOOT CACHE (EXCLUDES CHARACTER HITBOXES, ZERO FRAME LAG)
+-- ============================================================================
+local function isInsideAnyCharacter(obj)
+    local p = obj
+    while p and p ~= Workspace do
+        if p:IsA("Model") and p:FindFirstChildOfClass("Humanoid") then
+            return true
+        end
+        p = p.Parent
+    end
+    return false
+end
+
+local function classifyWorldObject(obj)
+    if isInsideAnyCharacter(obj) then return nil end
+    local n = string.lower(obj.Name)
+    if n:find("hitbox") or n:find("collider") or n:find("camera") then return nil end
+    if n:find("extract") or n:find("exfil") then return "Extraction"
+    elseif n:find("mine") or n:find("anomal") or n:find("trap") then return "Mine"
+    elseif n:find("crate") or n:find("box") or n:find("chest") or n:find("locker") or n:find("safe") or n:find("container") then return "Container"
+    elseif n:find("corpse") or n:find("body") or n:find("death") then return "Body"
+    elseif n:find("quest") then return "Quest"
+    elseif n:find("vehicle") or n:find("car") or n:find("truck") or n:find("heli") then return "Vehicle"
+    elseif n:find("airdrop") or n:find("event") or n:find("flare") then return "Event"
+    elseif obj:IsA("Tool") or (obj:IsA("Model") and obj:FindFirstChildOfClass("ProximityPrompt")) then return "Dropped"
+    end
+    return nil
+end
+
+local function tryIndexLoot(obj)
+    if obj:IsA("Model") or obj:IsA("BasePart") or obj:IsA("Tool") then
+        local kind = classifyWorldObject(obj)
+        if kind then
+            Runtime.LootEntries[obj] = { obj = obj, kind = kind, name = obj.Name }
+        end
+    end
+end
+
+-- Chunked initial scan (yields every 400 objects so FPS stays 100% smooth)
+task.spawn(function()
+    local descs = Workspace:GetDescendants()
+    for i = 1, #descs do
+        if Runtime.Unloaded then return end
+        tryIndexLoot(descs[i])
+        if i % 400 == 0 then task.wait() end
+    end
+end)
+
+connect(Workspace.DescendantAdded, function(desc)
+    if Runtime.Unloaded then return end
+    task.defer(tryIndexLoot, desc)
+end)
+
+connect(Workspace.DescendantRemoving, function(desc)
+    Runtime.LootEntries[desc] = nil
+end)
+
+-- ============================================================================
+-- VISUALS & SKIN CHANGER
 -- ============================================================================
 local SkinPalettes = {
-    Anarchy = { Color = Color3.fromRGB(190, 30, 45), Material = Enum.Material.Neon },
-    Crimson = { Color = Color3.fromRGB(130, 18, 28), Material = Enum.Material.Metal },
+    Anarchy = { Color = Color3.fromRGB(185, 28, 46), Material = Enum.Material.Neon },
+    Crimson = { Color = Color3.fromRGB(125, 16, 26), Material = Enum.Material.Metal },
     Gold = { Color = Color3.fromRGB(255, 200, 50), Material = Enum.Material.Foil },
-    Carbon = { Color = Color3.fromRGB(25, 25, 30), Material = Enum.Material.SmoothPlastic },
+    Carbon = { Color = Color3.fromRGB(24, 24, 28), Material = Enum.Material.SmoothPlastic },
     Arctic = { Color = Color3.fromRGB(220, 235, 245), Material = Enum.Material.Ice },
     Ghillie = { Color = Color3.fromRGB(65, 95, 50), Material = Enum.Material.Grass },
     SpecOps = { Color = Color3.fromRGB(22, 24, 28), Material = Enum.Material.Fabric },
@@ -1803,44 +1859,24 @@ local SkinPalettes = {
 
 applySkins = function()
     if not Config.Skins.EnableSkinChanger then return end
-
-    -- Weapon / Viewmodel skins
     local wPreset = SkinPalettes[Config.Skins.WeaponSkin]
-    local targets = {}
-    if LocalPlayer.Character then table.insert(targets, LocalPlayer.Character) end
-    if Camera then table.insert(targets, Camera) end
-
-    for _, root in ipairs(targets) do
-        for _, desc in ipairs(root:GetDescendants()) do
-            if desc:IsA("BasePart") and (desc:FindFirstAncestorOfClass("Tool") or desc:FindFirstAncestor("ViewModel") or root == Camera) then
-                if not Runtime.OriginalSkins[desc] then
-                    Runtime.OriginalSkins[desc] = { Color = desc.Color, Material = desc.Material }
-                end
-                if Config.Skins.WeaponSkin == "Original" then
-                    desc.Color = Runtime.OriginalSkins[desc].Color
-                    desc.Material = Runtime.OriginalSkins[desc].Material
-                elseif wPreset then
-                    desc.Color = wPreset.Color
-                    desc.Material = wPreset.Material
-                end
-            end
-        end
-    end
-
-    -- Player skin
     local pPreset = SkinPalettes[Config.Skins.PlayerSkin]
+
     if LocalPlayer.Character then
         for _, desc in ipairs(LocalPlayer.Character:GetDescendants()) do
-            if desc:IsA("BasePart") and not desc:FindFirstAncestorOfClass("Tool") then
+            if desc:IsA("BasePart") then
+                local isTool = desc:FindFirstAncestorOfClass("Tool") ~= nil
+                local preset = isTool and wPreset or pPreset
+                local sel = isTool and Config.Skins.WeaponSkin or Config.Skins.PlayerSkin
                 if not Runtime.OriginalSkins[desc] then
                     Runtime.OriginalSkins[desc] = { Color = desc.Color, Material = desc.Material }
                 end
-                if Config.Skins.PlayerSkin == "Original" then
+                if sel == "Original" then
                     desc.Color = Runtime.OriginalSkins[desc].Color
                     desc.Material = Runtime.OriginalSkins[desc].Material
-                elseif pPreset then
-                    desc.Color = pPreset.Color
-                    desc.Material = pPreset.Material
+                elseif preset then
+                    desc.Color = preset.Color
+                    desc.Material = preset.Material
                 end
             end
         end
@@ -1852,34 +1888,18 @@ restoreCustomModel = function()
         pcall(function() Runtime.CustomModelInstance:Destroy() end)
         Runtime.CustomModelInstance = nil
     end
-    if LocalPlayer.Character then
-        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
-            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-                part.Transparency = 0
-            end
-        end
-    end
 end
 
 loadCustomModel = function()
     restoreCustomModel()
-    if not Config.Skins.EnableCustomModel then
-        notify("Custom Model", "Enable custom model first.", 2)
-        return
-    end
-    local path = Config.Skins.ModelPath
-    if path == "" then return end
-
+    if not Config.Skins.EnableCustomModel or Config.Skins.ModelPath == "" then return end
     local ok, objs = pcall(function()
         if Config.Skins.ModelSource == "Asset ID" then
-            local id = tostring(path):gsub("%D", "")
-            return game:GetObjects("rbxassetid://" .. id)
+            return game:GetObjects("rbxassetid://" .. tostring(Config.Skins.ModelPath):gsub("%D", ""))
         elseif Env.GetCustomAsset then
-            return game:GetObjects(Env.GetCustomAsset(path))
+            return game:GetObjects(Env.GetCustomAsset(Config.Skins.ModelPath))
         end
-        return nil
     end)
-
     if ok and objs and objs[1] and LocalPlayer.Character then
         local model = objs[1]
         model.Parent = LocalPlayer.Character
@@ -1888,115 +1908,28 @@ loadCustomModel = function()
             for _, p in ipairs(model:GetDescendants()) do
                 if p:IsA("BasePart") then
                     p.CanCollide = false
-                    p.Anchored = false
                     p.Size = p.Size * Config.Skins.PartScale
-                    local weld = Instance.new("WeldConstraint")
-                    weld.Part0 = root
-                    weld.Part1 = p
-                    weld.Parent = p
+                    local w = Instance.new("WeldConstraint", p)
+                    w.Part0 = root
+                    w.Part1 = p
                 end
             end
             model:PivotTo(root.CFrame * CFrame.new(0, Config.Skins.HeightOffset, 0))
             Runtime.CustomModelInstance = model
-            notify("Custom Model", "Loaded successfully.", 2)
+            notify("Custom Model", "Loaded.", 2)
         end
-    else
-        notify("Custom Model", "Failed to load asset/file.", 3)
     end
 end
 
--- ============================================================================
--- VISUALS (FOV, CROSSHAIR, BOX/SKELETON ESP, CHAMS, RADAR MAP, LOOT ESP)
--- ============================================================================
 Runtime.Drawings.FOV = newDrawing("Circle", { Visible = false, Filled = false, Transparency = 0.85 })
 Runtime.Drawings.FOVFill = newDrawing("Circle", { Visible = false, Filled = true, Transparency = 0.15 })
 Runtime.Drawings.Snapline = newDrawing("Line", { Visible = false, Thickness = 1, Transparency = 0.85 })
+for i = 1, 4 do Runtime.Drawings.Crosshair[i] = newDrawing("Line", { Visible = false, Thickness = 1.5 }) end
+Runtime.Drawings.CrosshairDot = newDrawing("Circle", { Visible = false, Radius = 2, Filled = true })
 
-for i = 1, 4 do
-    Runtime.Drawings.Crosshair[i] = newDrawing("Line", { Visible = false, Thickness = 1.5, Transparency = 1 })
-end
-Runtime.Drawings.CrosshairDot = newDrawing("Circle", { Visible = false, Radius = 2, Filled = true, Transparency = 1 })
-
--- Map Radar Drawings
-Runtime.Drawings.Map.Bg = newDrawing("Square", { Visible = false, Filled = true, Color = Color3.fromRGB(15, 15, 20) })
-Runtime.Drawings.Map.Border = newDrawing("Square", { Visible = false, Filled = false, Thickness = 1, Color = Config.UI.Accent })
+Runtime.Drawings.Map.Bg = newDrawing("Square", { Visible = false, Filled = true, Color = Color3.fromRGB(12, 8, 10) })
+Runtime.Drawings.Map.Border = newDrawing("Square", { Visible = false, Filled = false, Thickness = 1, Color = Config.UI.AccentBright })
 Runtime.Drawings.Map.Center = newDrawing("Circle", { Visible = false, Filled = true, Radius = 3, Color = Color3.new(1, 1, 1) })
-Runtime.Drawings.Map.Dots = {}
-
-local function getESPEntry(model)
-    if Runtime.Drawings.ESP[model] then
-        return Runtime.Drawings.ESP[model]
-    end
-    local entry = {
-        Box = newDrawing("Square", { Visible = false, Filled = false }),
-        Fill = newDrawing("Square", { Visible = false, Filled = true }),
-        HealthBg = newDrawing("Square", { Visible = false, Filled = true, Color = Color3.fromRGB(15, 15, 15) }),
-        HealthBar = newDrawing("Square", { Visible = false, Filled = true }),
-        HealthText = newDrawing("Text", { Visible = false, Center = true, Outline = true, Font = 2 }),
-        Name = newDrawing("Text", { Visible = false, Center = true, Outline = true, Font = 2 }),
-        Info = newDrawing("Text", { Visible = false, Center = true, Outline = true, Font = 2 }),
-        Skeleton = {},
-    }
-    for i = 1, 6 do
-        entry.Skeleton[i] = newDrawing("Line", { Visible = false, Thickness = 1 })
-    end
-    Runtime.Drawings.ESP[model] = entry
-    return entry
-end
-
-local function hideESPEntry(entry)
-    if not entry then return end
-    for k, d in pairs(entry) do
-        if k == "Skeleton" then
-            for _, l in ipairs(d) do if l then l.Visible = false end end
-        elseif d then
-            d.Visible = false
-        end
-    end
-end
-
-local function destroyESPEntry(model)
-    local entry = Runtime.Drawings.ESP[model]
-    if not entry then return end
-    for k, d in pairs(entry) do
-        if k == "Skeleton" then
-            for _, l in ipairs(d) do safeRemoveDrawing(l) end
-        else
-            safeRemoveDrawing(d)
-        end
-    end
-    Runtime.Drawings.ESP[model] = nil
-end
-
--- World / Loot ESP Cache
-local LootCache = {} -- { obj = Instance, kind = string, name = string }
-local lastLootScan = 0
-
-local function classifyWorldObject(obj)
-    local n = string.lower(obj.Name)
-    if n:find("extract") or n:find("exfil") then return "Extraction"
-    elseif n:find("mine") or n:find("anomal") or n:find("trap") then return "Mine"
-    elseif n:find("crate") or n:find("box") or n:find("chest") or n:find("locker") or n:find("safe") or n:find("container") then return "Container"
-    elseif n:find("corpse") or n:find("body") or n:find("ragdoll") or n:find("death") then return "Body"
-    elseif n:find("quest") then return "Quest"
-    elseif n:find("vehicle") or n:find("car") or n:find("truck") or n:find("heli") then return "Vehicle"
-    elseif n:find("airdrop") or n:find("event") or n:find("flare") then return "Event"
-    elseif obj:IsA("Tool") or (obj:FindFirstChildOfClass("ProximityPrompt") and obj:IsA("Model")) then return "Dropped"
-    end
-    return nil
-end
-
-local function refreshLootCache()
-    table.clear(LootCache)
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("Model") or desc:IsA("BasePart") or desc:IsA("Tool") then
-            local kind = classifyWorldObject(desc)
-            if kind then
-                table.insert(LootCache, { obj = desc, kind = kind, name = desc.Name })
-            end
-        end
-    end
-end
 
 local WorldDrawings = {}
 local function getWorldDrawing(idx)
@@ -2006,112 +1939,98 @@ local function getWorldDrawing(idx)
     return WorldDrawings[idx]
 end
 
+local function getESPEntry(model)
+    if Runtime.Drawings.ESP[model] then return Runtime.Drawings.ESP[model] end
+    local entry = {
+        Box = newDrawing("Square", { Visible = false, Filled = false }),
+        Fill = newDrawing("Square", { Visible = false, Filled = true }),
+        HealthBg = newDrawing("Square", { Visible = false, Filled = true, Color = Color3.fromRGB(12, 12, 12) }),
+        HealthBar = newDrawing("Square", { Visible = false, Filled = true }),
+        HealthText = newDrawing("Text", { Visible = false, Center = true, Outline = true, Font = 2 }),
+        Name = newDrawing("Text", { Visible = false, Center = true, Outline = true, Font = 2 }),
+        Info = newDrawing("Text", { Visible = false, Center = true, Outline = true, Font = 2 }),
+        Skeleton = {},
+    }
+    for i = 1, 6 do entry.Skeleton[i] = newDrawing("Line", { Visible = false, Thickness = 1 }) end
+    Runtime.Drawings.ESP[model] = entry
+    return entry
+end
+
+local function hideESPEntry(entry)
+    for k, d in pairs(entry) do
+        if k == "Skeleton" then
+            for _, l in ipairs(d) do if l then l.Visible = false end end
+        elseif d then d.Visible = false end
+    end
+end
+
+local function destroyESPEntry(model)
+    local entry = Runtime.Drawings.ESP[model]
+    if not entry then return end
+    for k, d in pairs(entry) do
+        if k == "Skeleton" then
+            for _, l in ipairs(d) do safeRemoveDrawing(l) end
+        else safeRemoveDrawing(d) end
+    end
+    Runtime.Drawings.ESP[model] = nil
+end
+
 local function updateChams()
-    local function setHighlight(model, enabled, color)
+    local function setHL(model, on, col)
         local hl = Runtime.Highlights[model]
-        if enabled then
+        if on then
             if not hl or not hl.Parent then
                 hl = Instance.new("Highlight")
                 hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                 hl.Parent = model
                 Runtime.Highlights[model] = hl
             end
-            hl.FillColor = color
-            hl.OutlineColor = color
-            hl.FillTransparency = 0.5
-            hl.OutlineTransparency = 0
+            hl.FillColor, hl.OutlineColor = col, col
+            hl.FillTransparency, hl.OutlineTransparency = 0.55, 0
         elseif hl then
             pcall(function() hl:Destroy() end)
             Runtime.Highlights[model] = nil
         end
     end
-
     if LocalPlayer.Character then
-        setHighlight(LocalPlayer.Character, Config.World.LocalPlayerChams, Config.World.LocalChamsColor)
-        local tool = LocalPlayer.Character:FindFirstChildOfClass("Tool")
-        if tool then
-            setHighlight(tool, Config.World.ToolChams, Config.World.ToolChamsColor)
-        end
+        setHL(LocalPlayer.Character, Config.World.LocalPlayerChams, Config.World.LocalChamsColor)
     end
-
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
-            setHighlight(plr.Character, Config.World.PlayerESPChams, Config.World.PlayerChamsColor)
+            setHL(plr.Character, Config.World.PlayerESPChams, Config.World.PlayerChamsColor)
         end
     end
 end
 
 -- ============================================================================
--- MAIN RENDER & GAMEPLAY LOOP
+-- RENDER LOOP (FAST, BOUNDED, ZERO DESCENDANT SCANS)
 -- ============================================================================
-local function updateEnvironment()
-    -- FullBright & Lighting
+local function updateEnvironmentFast()
     if Config.World.FullBright then
         Lighting.Brightness = Config.World.Brightness
         Lighting.GlobalShadows = false
         Lighting.Ambient = Config.World.FullBrightColor
     end
-
-    if Config.World.RemoveFog then
-        Lighting.FogEnd = 100000
-    end
-
-    local todMap = { Day = 14, Night = 0, Sunset = 18.2, Dawn = 6.2 }
+    if Config.World.RemoveFog then Lighting.FogEnd = 100000 end
     if Config.World.FreezeTimeOfDay then
-        Lighting.ClockTime = todMap[Config.World.TimeOfDay] or 14
+        local tod = { Day = 14, Night = 0, Sunset = 18.2, Dawn = 6.2 }
+        Lighting.ClockTime = tod[Config.World.TimeOfDay] or 14
     end
-
-    -- Hide weather
-    if Config.World.HideRain or Config.World.HideSnow or Config.World.HideStormSounds then
-        for _, d in ipairs(Workspace:GetDescendants()) do
-            if (Config.World.HideRain and d.Name:lower():find("rain")) or (Config.World.HideSnow and d.Name:lower():find("snow")) then
-                if d:IsA("ParticleEmitter") or d:IsA("Beam") then d.Enabled = false end
-            elseif Config.World.HideStormSounds and d:IsA("Sound") and (d.Name:lower():find("storm") or d.Name:lower():find("thunder") or d.Name:lower():find("rain")) then
-                d.Volume = 0
-            end
-        end
-    end
-
-    -- Camera FOV & Zoom & 3rd Person & Stretch
     if Camera then
         if Config.Main.ZoomOnHold and isKeyDown(Config.Main.ZoomOnHoldKey) then
             Camera.FieldOfView = 25
         elseif Config.World.ChangePlayerFOV then
             Camera.FieldOfView = Config.World.FieldOfView
         end
-
         if Config.World.StretchResolution then
             local factor = (Config.World.CustomStretch or 200) / 100
             Camera.CFrame = Camera.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, 1 / math.max(factor * 0.5, 0.5), 0, 0, 0, 1)
         end
     end
-
     if Config.World.Force3rdPerson then
         LocalPlayer.CameraMode = Enum.CameraMode.Classic
         LocalPlayer.CameraMinZoomDistance = Config.World.CameraDistance
         LocalPlayer.CameraMaxZoomDistance = Config.World.CameraDistance
-    end
-
-    if Config.Main.NoScreenMask then
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then
-            for _, g in ipairs(pg:GetChildren()) do
-                if g:IsA("ScreenGui") and (g.Name:lower():find("mask") or g.Name:lower():find("visor") or g.Name:lower():find("helmet")) then
-                    g.Enabled = false
-                end
-            end
-        end
-    end
-
-    if Config.Main.HideServerStats then
-        local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then
-            for _, g in ipairs(pg:GetChildren()) do
-                if g:IsA("ScreenGui") and (g.Name:lower():find("server") or g.Name:lower():find("stats") or g.Name:lower():find("ping")) then
-                    g.Enabled = false
-                end
-            end
-        end
     end
 end
 
@@ -2121,157 +2040,48 @@ local function updateLocalMovement()
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if not hum or not root then return end
 
-    if Config.Main.FasterSprint then
-        hum.WalkSpeed = math.max(hum.WalkSpeed, 24)
-    end
-    if Config.Main.NoSlowdown and hum.WalkSpeed < 16 then
-        hum.WalkSpeed = 16
-    end
-    if Config.Main.HigherJump then
-        hum.UseJumpPower = true
-        hum.JumpPower = 65
-    end
-    if Config.Main.NoJumpCooldown then
-        hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
-    end
-
-    -- Spider wall climb
-    if Config.Main.Spider then
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = { char }
-        local res = Workspace:Raycast(root.Position, root.CFrame.LookVector * 2.5, params)
-        if res and UserInputService:IsKeyDown(Enum.KeyCode.W) then
-            root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 24, root.AssemblyLinearVelocity.Z)
-        end
-    end
-
-    -- Walk on water
-    if Config.Main.WalkOnWater then
-        if not Runtime.WaterPlatform then
-            local p = Instance.new("Part")
-            p.Anchored = true
-            p.CanCollide = true
-            p.Transparency = 1
-            p.Size = Vector3.new(12, 1, 12)
-            p.Parent = Workspace
-            Runtime.WaterPlatform = p
-        end
-        local res = Workspace:Raycast(root.Position + Vector3.new(0, 5, 0), Vector3.new(0, -15, 0))
-        if res and res.Material == Enum.Material.Water then
-            Runtime.WaterPlatform.Position = Vector3.new(root.Position.X, res.Position.Y - 0.5, root.Position.Z)
-            Runtime.WaterPlatform.CanCollide = true
-        else
-            Runtime.WaterPlatform.CanCollide = false
-        end
-    elseif Runtime.WaterPlatform then
-        Runtime.WaterPlatform:Destroy()
-        Runtime.WaterPlatform = nil
-    end
-
-    -- Anti-Hit (Underground offset)
-    if Config.Main.AntiHit then
-        local shouldHide = true
-        if Config.Main.AttemptHideOnSeen then
-            shouldHide = false
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character and plr.Character:FindFirstChild("Head") then
-                    local head = plr.Character.Head
-                    if (head.Position - root.Position).Magnitude <= Config.Main.AntiHitRange then
-                        local dot = head.CFrame.LookVector:Dot((root.Position - head.Position).Unit)
-                        if dot > 0.75 then
-                            shouldHide = true
-                            break
-                        end
-                    end
-                end
+    if not Config.Settings.SafeMode then
+        if Config.Main.FasterSprint then hum.WalkSpeed = math.max(hum.WalkSpeed, 24) end
+        if Config.Main.NoSlowdown and hum.WalkSpeed < 16 then hum.WalkSpeed = 16 end
+        if Config.Main.HigherJump then hum.UseJumpPower = true; hum.JumpPower = 65 end
+        if Config.Main.NoJumpCooldown then hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end
+        if Config.Main.Spider then
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = { char }
+            local res = Workspace:Raycast(root.Position, root.CFrame.LookVector * 2.5, params)
+            if res and UserInputService:IsKeyDown(Enum.KeyCode.W) then
+                root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, 24, root.AssemblyLinearVelocity.Z)
             end
         end
-        if shouldHide then
+        if Config.Main.AntiHit then
             hum.HipHeight = -Config.Main.UndergroundAmount
-        else
+        elseif hum.HipHeight < 0 then
             hum.HipHeight = 0
         end
     end
 
-    -- Survival HUD & Auto-Consume
     if Config.Main.ShowHudStatNumbers then
         HudStatsLabel.Visible = true
         HudStatsLabel.Text = string.format("HP: %d / %d", math.floor(hum.Health), math.floor(hum.MaxHealth))
     else
         HudStatsLabel.Visible = false
     end
-
-    if Config.Main.AutoHeal and (hum.Health / math.max(hum.MaxHealth, 1)) * 100 < 65 then
-        if os.clock() - Runtime.LastConsumeTime > 4 then
-            local bp = LocalPlayer:FindFirstChild("Backpack")
-            if bp then
-                for _, item in ipairs(bp:GetChildren()) do
-                    local n = item.Name:lower()
-                    if item:IsA("Tool") and (n:find("med") or n:find("bandage") or n:find("ifak") or n:find("ai2")) then
-                        Runtime.LastConsumeTime = os.clock()
-                        local prev = char:FindFirstChildOfClass("Tool")
-                        hum:EquipTool(item)
-                        task.delay(0.1, function()
-                            pcall(function() item:Activate() end)
-                            if Config.Main.ReEquipLastItem and prev then
-                                task.delay(1.2, function() pcall(function() hum:EquipTool(prev) end) end)
-                            end
-                        end)
-                        break
-                    end
-                end
-            end
-        end
-    end
 end
 
-local function updateLooting()
-    if not Config.Main.AutoLoot then return end
-    if os.clock() - Runtime.LastLootTime < math.max(Config.Main.LootDelay, 0.05) then return end
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if not root or not Env.FirePrompt then return end
-
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("ProximityPrompt") and desc.Enabled then
-            local parentPart = desc.Parent:IsA("BasePart") and desc.Parent or desc.Parent:FindFirstChildWhichIsA("BasePart")
-            if parentPart and (parentPart.Position - root.Position).Magnitude <= Config.Main.PickupRange then
-                Runtime.LastLootTime = os.clock()
-                pcall(Env.FirePrompt, desc)
-                break
-            end
-        end
-    end
-end
-
-local function updateKnifeAura()
-    if not Config.Combat.KnifeAura then return end
-    if os.clock() - Runtime.LastKnifeTime < 0.35 then return end
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    if not root then return end
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and not (Config.Combat.SkipFriendlyPlayers and isFriendly(plr)) then
-            local tChar = plr.Character
-            local valid, _, tRoot = isValidHumanoidModel(tChar, false)
-            if valid and (tRoot.Position - root.Position).Magnitude <= Config.Combat.KnifeRange then
-                local tool = char:FindFirstChildOfClass("Tool")
-                if tool then
-                    Runtime.LastKnifeTime = os.clock()
-                    pcall(function() tool:Activate() end)
-                    break
-                end
-            end
-        end
-    end
-end
-
-local function updateVisuals()
+local function updateVisualsAndAim()
     local anchor = getAimAnchor()
+    local camPos = Camera.CFrame.Position
 
-    -- FOV Circle & Snapline
+    -- Update cached aim target once per frame (O(1) for Silent Aim!)
+    local tPart, tModel = nil, nil
+    if Config.Combat.EnableAimbot or Config.Combat.ShowSnaplines or Config.Combat.TargetHealthViewer or Config.Combat.TargetInventoryViewer then
+        tPart, tModel = findBestAimTarget()
+    end
+    Runtime.CachedTargetPart = tPart
+    Runtime.CachedTargetModel = tModel
+
+    -- FOV Circle
     if Runtime.Drawings.FOV then
         local show = Config.Combat.ShowFOVCircle and Config.Combat.EnableAimbot
         Runtime.Drawings.FOV.Visible = show
@@ -2290,6 +2100,19 @@ local function updateVisuals()
         end
     end
 
+    -- Snapline
+    if Runtime.Drawings.Snapline then
+        if Config.Combat.ShowSnaplines and tPart then
+            local sp, vis = Camera:WorldToViewportPoint(tPart.Position)
+            Runtime.Drawings.Snapline.Visible = vis and sp.Z > 0
+            Runtime.Drawings.Snapline.From = anchor
+            Runtime.Drawings.Snapline.To = Vector2.new(sp.X, sp.Y)
+            Runtime.Drawings.Snapline.Color = Config.Combat.FOVColor
+        else
+            Runtime.Drawings.Snapline.Visible = false
+        end
+    end
+
     -- Crosshair
     local center = Camera.ViewportSize * 0.5
     local chVis = Config.World.CustomCrosshair
@@ -2302,7 +2125,7 @@ local function updateVisuals()
         end
     else
         if Runtime.Drawings.CrosshairDot then Runtime.Drawings.CrosshairDot.Visible = false end
-        local offsets = {
+        local offs = {
             { Vector2.new(-8, 0), Vector2.new(-2, 0) },
             { Vector2.new(2, 0), Vector2.new(8, 0) },
             { Vector2.new(0, -8), Vector2.new(0, -2) },
@@ -2311,221 +2134,114 @@ local function updateVisuals()
         for i, l in ipairs(Runtime.Drawings.Crosshair) do
             if l then
                 l.Visible = chVis
-                l.From = center + offsets[i][1]
-                l.To = center + offsets[i][2]
+                l.From = center + offs[i][1]
+                l.To = center + offs[i][2]
                 l.Color = Config.World.CrosshairColor
             end
         end
     end
 
-    -- Player & NPC ESP
+    -- Player ESP
     local activeModels = {}
-    local camPos = Camera.CFrame.Position
-
     if Config.World.EnableESP then
-        local function processModel(model, isPlayer, plrObj)
-            local valid, hum, root = isValidHumanoidModel(model, false)
-            if not valid then return end
-            local dist = (root.Position - camPos).Magnitude
-            if dist > Config.World.RenderDistance then return end
-
-            activeModels[model] = true
-            local entry = getESPEntry(model)
-            local head = model:FindFirstChild("Head")
-            local topPos = (head and head.Position or root.Position) + Vector3.new(0, 0.85, 0)
-            local botPos = root.Position - Vector3.new(0, 3.0, 0)
-            local top2D, tVis = Camera:WorldToViewportPoint(topPos)
-            local bot2D, bVis = Camera:WorldToViewportPoint(botPos)
-
-            if (not tVis and not bVis) or top2D.Z <= 0 or bot2D.Z <= 0 then
-                hideESPEntry(entry)
-                return
-            end
-
-            local h = math.max(math.abs(bot2D.Y - top2D.Y), 8)
-            local w = h * 0.56
-            local x = top2D.X - w * 0.5
-            local y = top2D.Y
-
-            local col = Config.World.ESPColor
-            if Config.World.VisibleCheck then
-                col = hasLineOfSight(head or root, model) and Config.World.VisibleColor or Config.World.HiddenColor
-            end
-
-            if entry.Box then
-                entry.Box.Visible = Config.World.BoundingBoxes
-                entry.Box.Position = Vector2.new(x, y)
-                entry.Box.Size = Vector2.new(w, h)
-                entry.Box.Color = col
-                entry.Box.Thickness = Config.World.BoxThickness
-            end
-            if entry.Fill then
-                entry.Fill.Visible = Config.World.FilledBoxes
-                entry.Fill.Position = Vector2.new(x, y)
-                entry.Fill.Size = Vector2.new(w, h)
-                entry.Fill.Color = Config.World.FilledBoxColor
-                entry.Fill.Transparency = 1 - Config.World.FillTransparency
-            end
-
-            local hpRatio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-            if entry.HealthBg and entry.HealthBar then
-                entry.HealthBg.Visible = Config.World.ShowHealthBar
-                entry.HealthBar.Visible = Config.World.ShowHealthBar
-                entry.HealthBg.Position = Vector2.new(x - 6, y - 1)
-                entry.HealthBg.Size = Vector2.new(4, h + 2)
-                entry.HealthBar.Position = Vector2.new(x - 5, y + h * (1 - hpRatio))
-                entry.HealthBar.Size = Vector2.new(2, h * hpRatio)
-                entry.HealthBar.Color = Color3.fromRGB(math.floor(255 * (1 - hpRatio)), math.floor(235 * hpRatio), 70)
-            end
-
-            if entry.HealthText then
-                entry.HealthText.Visible = Config.World.ShowHealthText
-                entry.HealthText.Text = tostring(math.floor(hum.Health)) .. " HP"
-                entry.HealthText.Position = Vector2.new(top2D.X, y + h + 14)
-                entry.HealthText.Color = Color3.new(1, 1, 1)
-                entry.HealthText.Size = Config.World.InfoSize
-            end
-
-            if entry.Name then
-                entry.Name.Visible = Config.World.ShowNameText
-                local tag = (isPlayer and plrObj and plrObj.Name) or model.Name
-                if Config.World.CheaterWarnings and root.AssemblyLinearVelocity.Magnitude > 45 then
-                    tag = "[!] " .. tag
-                end
-                entry.Name.Text = tag
-                entry.Name.Position = Vector2.new(top2D.X, y - 16)
-                entry.Name.Size = Config.World.NameSize
-                entry.Name.Color = col
-            end
-
-            if entry.Info then
-                entry.Info.Visible = Config.World.ShowInfoText
-                local tool = model:FindFirstChildOfClass("Tool")
-                local tName = tool and tool.Name or "Unarmed"
-                entry.Info.Text = string.format("%dm | %s", math.floor(dist), tName)
-                entry.Info.Position = Vector2.new(top2D.X, y + h + 2)
-                entry.Info.Size = Config.World.InfoSize
-                entry.Info.Color = Color3.fromRGB(220, 220, 225)
-            end
-
-            -- Skeleton ESP
-            local bones = {
-                {"Head", "UpperTorso"},
-                {"UpperTorso", "LowerTorso"},
-                {"UpperTorso", "LeftUpperArm"},
-                {"UpperTorso", "RightUpperArm"},
-                {"LowerTorso", "LeftUpperLeg"},
-                {"LowerTorso", "RightUpperLeg"},
-            }
-            for i, pair in ipairs(bones) do
-                local l = entry.Skeleton[i]
-                if l then
-                    if Config.World.Skeletons then
-                        local pA = model:FindFirstChild(pair[1])
-                        local pB = model:FindFirstChild(pair[2])
-                        if pA and pB then
-                            local sA, vA = Camera:WorldToViewportPoint(pA.Position)
-                            local sB, vB = Camera:WorldToViewportPoint(pB.Position)
-                            if vA and vB and sA.Z > 0 and sB.Z > 0 then
-                                l.Visible = true
-                                l.From = Vector2.new(sA.X, sA.Y)
-                                l.To = Vector2.new(sB.X, sB.Y)
-                                l.Color = Config.World.SkeletonColor
-                            else
-                                l.Visible = false
-                            end
-                        else
-                            l.Visible = false
-                        end
-                    else
-                        l.Visible = false
-                    end
-                end
-            end
-        end
-
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer and plr.Character then
-                processModel(plr.Character, true, plr)
-            end
-        end
-    end
+                local model = plr.Character
+                local valid, hum, root = isValidHumanoidModel(model)
+                if valid then
+                    local dist = (root.Position - camPos).Magnitude
+                    if dist <= Config.World.RenderDistance then
+                        activeModels[model] = true
+                        local entry = getESPEntry(model)
+                        local head = model:FindFirstChild("Head")
+                        local top2D, tVis = Camera:WorldToViewportPoint((head and head.Position or root.Position) + Vector3.new(0, 0.85, 0))
+                        local bot2D, bVis = Camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3.0, 0))
 
-    for model, entry in pairs(Runtime.Drawings.ESP) do
-        if not activeModels[model] then
-            if not model.Parent then
-                destroyESPEntry(model)
-            else
-                hideESPEntry(entry)
-            end
-        end
-    end
-
-    -- Minimap Radar
-    local mapOn = Config.World.EnableMap
-    if Runtime.Drawings.Map.Bg then
-        local sz = Config.World.MapSize
-        local pos = Vector2.new(20, 20)
-        Runtime.Drawings.Map.Bg.Visible = mapOn
-        Runtime.Drawings.Map.Bg.Position = pos
-        Runtime.Drawings.Map.Bg.Size = Vector2.new(sz, sz)
-        Runtime.Drawings.Map.Bg.Transparency = 1 - Config.World.MapTransparency
-
-        Runtime.Drawings.Map.Border.Visible = mapOn
-        Runtime.Drawings.Map.Border.Position = pos
-        Runtime.Drawings.Map.Border.Size = Vector2.new(sz, sz)
-
-        Runtime.Drawings.Map.Center.Visible = mapOn
-        Runtime.Drawings.Map.Center.Position = pos + Vector2.new(sz * 0.5, sz * 0.5)
-
-        local dotIdx = 0
-        if mapOn and Config.World.MapShowPlayers then
-            local camLook = Camera.CFrame.LookVector
-            local yaw = math.atan2(camLook.X, camLook.Z)
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-                    local rel = plr.Character.HumanoidRootPart.Position - camPos
-                    local rx, rz = rel.X, rel.Z
-                    if Config.World.MapOrientation == "Camera up" then
-                        local c, s = math.cos(-yaw), math.sin(-yaw)
-                        rx, rz = rel.X * c - rel.Z * s, rel.X * s + rel.Z * c
-                    end
-                    local scale = (sz * 0.5) / Config.World.MapRange
-                    local dx = math.clamp(rx * scale, -sz * 0.48, sz * 0.48)
-                    local dy = math.clamp(rz * scale, -sz * 0.48, sz * 0.48)
-                    dotIdx += 1
-                    local dot = Runtime.Drawings.Map.Dots[dotIdx]
-                    if not dot then
-                        dot = newDrawing("Circle", { Filled = true, Radius = 3, Color = Color3.fromRGB(235, 68, 108) })
-                        Runtime.Drawings.Map.Dots[dotIdx] = dot
-                    end
-                    if dot then
-                        dot.Visible = true
-                        dot.Position = pos + Vector2.new(sz * 0.5 + dx, sz * 0.5 + dy)
+                        if (not tVis and not bVis) or top2D.Z <= 0 or bot2D.Z <= 0 then
+                            hideESPEntry(entry)
+                        else
+                            local h = math.max(math.abs(bot2D.Y - top2D.Y), 8)
+                            local w = h * 0.56
+                            local x, y = top2D.X - w * 0.5, top2D.Y
+                            local col = Config.World.ESPColor
+                            if Config.World.VisibleCheck then
+                                col = hasLineOfSight(head or root, model) and Config.World.VisibleColor or Config.World.HiddenColor
+                            end
+                            if entry.Box then
+                                entry.Box.Visible = Config.World.BoundingBoxes
+                                entry.Box.Position, entry.Box.Size = Vector2.new(x, y), Vector2.new(w, h)
+                                entry.Box.Color, entry.Box.Thickness = col, Config.World.BoxThickness
+                            end
+                            if entry.Fill then
+                                entry.Fill.Visible = Config.World.FilledBoxes
+                                entry.Fill.Position, entry.Fill.Size = Vector2.new(x, y), Vector2.new(w, h)
+                                entry.Fill.Color = Config.World.FilledBoxColor
+                                entry.Fill.Transparency = 1 - Config.World.FillTransparency
+                            end
+                            local hpRatio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+                            if entry.HealthBg and entry.HealthBar then
+                                entry.HealthBg.Visible = Config.World.ShowHealthBar
+                                entry.HealthBar.Visible = Config.World.ShowHealthBar
+                                entry.HealthBg.Position, entry.HealthBg.Size = Vector2.new(x - 6, y - 1), Vector2.new(4, h + 2)
+                                entry.HealthBar.Position, entry.HealthBar.Size = Vector2.new(x - 5, y + h * (1 - hpRatio)), Vector2.new(2, h * hpRatio)
+                                entry.HealthBar.Color = Color3.fromRGB(math.floor(255 * (1 - hpRatio)), math.floor(235 * hpRatio), 70)
+                            end
+                            if entry.Name then
+                                entry.Name.Visible = Config.World.ShowNameText
+                                entry.Name.Text = plr.Name
+                                entry.Name.Position = Vector2.new(top2D.X, y - 16)
+                                entry.Name.Size = Config.World.NameSize
+                                entry.Name.Color = col
+                            end
+                            if entry.Info then
+                                entry.Info.Visible = Config.World.ShowInfoText
+                                local tool = model:FindFirstChildOfClass("Tool")
+                                entry.Info.Text = string.format("%dm | %s", math.floor(dist), tool and tool.Name or "Unarmed")
+                                entry.Info.Position = Vector2.new(top2D.X, y + h + 2)
+                                entry.Info.Size = Config.World.InfoSize
+                                entry.Info.Color = Color3.fromRGB(220, 220, 225)
+                            end
+                            if Config.World.Skeletons then
+                                local bones = {
+                                    {"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"},
+                                    {"UpperTorso", "LeftUpperArm"}, {"UpperTorso", "RightUpperArm"},
+                                    {"LowerTorso", "LeftUpperLeg"}, {"LowerTorso", "RightUpperLeg"},
+                                }
+                                for i, pair in ipairs(bones) do
+                                    local l = entry.Skeleton[i]
+                                    local pA, pB = model:FindFirstChild(pair[1]), model:FindFirstChild(pair[2])
+                                    if l and pA and pB then
+                                        local sA, vA = Camera:WorldToViewportPoint(pA.Position)
+                                        local sB, vB = Camera:WorldToViewportPoint(pB.Position)
+                                        if vA and vB and sA.Z > 0 and sB.Z > 0 then
+                                            l.Visible, l.From, l.To, l.Color = true, Vector2.new(sA.X, sA.Y), Vector2.new(sB.X, sB.Y), Config.World.SkeletonColor
+                                        else l.Visible = false end
+                                    elseif l then l.Visible = false end
+                                end
+                            else
+                                for _, l in ipairs(entry.Skeleton) do if l then l.Visible = false end end
+                            end
+                        end
                     end
                 end
             end
         end
-        for i = dotIdx + 1, #Runtime.Drawings.Map.Dots do
-            if Runtime.Drawings.Map.Dots[i] then
-                Runtime.Drawings.Map.Dots[i].Visible = false
-            end
+    end
+    for model, entry in pairs(Runtime.Drawings.ESP) do
+        if not activeModels[model] then
+            if not model.Parent then destroyESPEntry(model) else hideESPEntry(entry) end
         end
     end
 
-    -- Looting / World ESP
+    -- Loot / World ESP (iterates cached table only — zero GetDescendants!)
     if Config.LootingESP.EnableItemESP then
-        if os.clock() - lastLootScan > 2.5 then
-            lastLootScan = os.clock()
-            refreshLootCache()
-        end
         local shown = 0
-        for _, item in ipairs(LootCache) do
+        for obj, item in pairs(Runtime.LootEntries) do
             if shown >= Config.LootingESP.MarkerLimit then break end
-            if item.obj and item.obj.Parent then
-                local pos = item.obj:IsA("BasePart") and item.obj.Position or item.obj:GetPivot().Position
+            if obj and obj.Parent then
+                local pos = obj:IsA("BasePart") and obj.Position or obj:GetPivot().Position
                 local dist = (pos - camPos).Magnitude
-                local allow, col, maxD = false, Color3.new(1, 1, 1), 500
+                local allow, col, maxD = false, Color3.new(1, 1, 1), 400
                 if item.kind == "Dropped" and Config.LootingESP.ShowDroppedItems then
                     allow, col, maxD = true, Config.LootingESP.DroppedColor, Config.LootingESP.DistDropped
                 elseif item.kind == "Container" and Config.LootingESP.ShowLootContainers then
@@ -2543,7 +2259,6 @@ local function updateVisuals()
                 elseif item.kind == "Event" and Config.LootingESP.ShowEvents then
                     allow, col, maxD = true, Config.LootingESP.EventColor, Config.LootingESP.DistEvents
                 end
-
                 if allow and dist <= maxD then
                     local sp, vis = Camera:WorldToViewportPoint(pos)
                     if vis and sp.Z > 0 then
@@ -2554,37 +2269,22 @@ local function updateVisuals()
                             lbl.Position = Vector2.new(sp.X, sp.Y)
                             lbl.Color = col
                             lbl.Size = Config.LootingESP.TextSize
-                            lbl.Text = Config.LootingESP.ShowDistance
-                                and string.format("%s [%dm]", item.name, math.floor(dist))
-                                or item.name
+                            lbl.Text = Config.LootingESP.ShowDistance and string.format("%s [%dm]", item.name, math.floor(dist)) or item.name
                         end
                     end
                 end
+            else
+                Runtime.LootEntries[obj] = nil
             end
         end
         for i = shown + 1, #WorldDrawings do
             if WorldDrawings[i] then WorldDrawings[i].Visible = false end
         end
     else
-        for _, d in ipairs(WorldDrawings) do
-            if d then d.Visible = false end
-        end
+        for _, d in ipairs(WorldDrawings) do if d then d.Visible = false end end
     end
 
-    -- Aimbot Camera/Mouse + Snapline + Target Viewer
-    local tPart, tModel = findBestAimTarget()
-    if Runtime.Drawings.Snapline then
-        if Config.Combat.ShowSnaplines and tPart then
-            local sp, vis = Camera:WorldToViewportPoint(tPart.Position)
-            Runtime.Drawings.Snapline.Visible = vis and sp.Z > 0
-            Runtime.Drawings.Snapline.From = anchor
-            Runtime.Drawings.Snapline.To = Vector2.new(sp.X, sp.Y)
-            Runtime.Drawings.Snapline.Color = Config.Combat.FOVColor
-        else
-            Runtime.Drawings.Snapline.Visible = false
-        end
-    end
-
+    -- Target Viewer
     if (Config.Combat.TargetHealthViewer or Config.Combat.TargetInventoryViewer) and tModel then
         local hum = tModel:FindFirstChildOfClass("Humanoid")
         TargetViewerFrame.Visible = true
@@ -2592,15 +2292,13 @@ local function updateVisuals()
         if hum then
             TVHealthFill.Size = UDim2.new(math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1), 0, 1, 0)
         end
-        local tools = {}
-        for _, c in ipairs(tModel:GetChildren()) do
-            if c:IsA("Tool") then table.insert(tools, c.Name) end
-        end
-        TVItems.Text = #tools > 0 and ("Equipped: " .. table.concat(tools, ", ")) or "No visible weapon"
+        local tool = tModel:FindFirstChildOfClass("Tool")
+        TVItems.Text = tool and ("Equipped: " .. tool.Name) or "Unarmed"
     else
         TargetViewerFrame.Visible = false
     end
 
+    -- Camera / Mouse Aimbot
     local aimActive = Config.Combat.EnableAimbot and (
         (Config.Combat.Activation == "Always")
         or (Config.Combat.Activation == "Hold" and Runtime.AimHolding)
@@ -2609,17 +2307,13 @@ local function updateVisuals()
     if aimActive and tPart and tModel then
         local targetPos = computePredictedPosition(tPart, tModel)
         if Config.Combat.AimType == "Camera" then
-            local goal = CFrame.lookAt(Camera.CFrame.Position, targetPos)
-            Camera.CFrame = Camera.CFrame:Lerp(goal, 0.25)
+            Camera.CFrame = Camera.CFrame:Lerp(CFrame.lookAt(Camera.CFrame.Position, targetPos), 0.25)
         elseif Config.Combat.AimType == "Mouse" and Env.MouseMoveRel then
             local sp, vis = Camera:WorldToViewportPoint(targetPos)
             if vis then
                 local m = UserInputService:GetMouseLocation()
                 Env.MouseMoveRel((sp.X - m.X) * 0.35, (sp.Y - m.Y) * 0.35)
             end
-        end
-        if Config.Combat.AutoFire and Env.Mouse1Click then
-            pcall(Env.Mouse1Click)
         end
     end
 end
@@ -2631,8 +2325,8 @@ connect(Players.PlayerAdded, function(plr)
         local ok, rank = pcall(function() return plr:GetRankInGroup(game.CreatorId) end)
         if ok and rank and rank >= 200 then
             notify("Staff Detected", plr.Name .. " joined!", 5)
-            if Config.Main.UnloadOnJoin then
-                _G.__PD_INTELLECTUAL_CLEANUP()
+            if Config.Main.UnloadOnJoin and _G.__K1NGCHEEF_CLEANUP then
+                _G.__K1NGCHEEF_CLEANUP()
             elseif Config.Main.KickOnJoin then
                 LocalPlayer:Kick("Staff detected: " .. plr.Name)
             elseif Config.Main.ServerHopOnJoin then
@@ -2655,11 +2349,9 @@ connect(UserInputService.InputBegan, function(input, gameProcessed)
         Config.UI.Open = not Config.UI.Open
         MainFrame.Visible = Config.UI.Open
     elseif input.KeyCode == Enum.KeyCode.End then
-        if _G.__PD_INTELLECTUAL_CLEANUP then _G.__PD_INTELLECTUAL_CLEANUP() end
+        if _G.__K1NGCHEEF_CLEANUP then _G.__K1NGCHEEF_CLEANUP() end
     end
-    for _, cb in ipairs(Runtime.KeybindCallbacks) do
-        pcall(cb, input)
-    end
+    for _, cb in ipairs(Runtime.KeybindCallbacks) do pcall(cb, input) end
 end)
 
 connect(UserInputService.InputEnded, function(input)
@@ -2675,26 +2367,22 @@ connect(RunService.RenderStepped, function()
     Camera = Workspace.CurrentCamera
     if not Camera then return end
 
-    updateEnvironment()
+    updateEnvironmentFast()
     updateLocalMovement()
-    updateVisuals()
+    updateVisualsAndAim()
 
-    if os.clock() - slowTick > 0.25 then
+    if os.clock() - slowTick > 0.5 then
         slowTick = os.clock()
         updateChams()
-        updateLooting()
-        updateKnifeAura()
         applyGunMods()
     end
 end)
 
--- Cleanup Function
-_G.__PD_INTELLECTUAL_CLEANUP = function()
+-- Cleanup
+_G.__K1NGCHEEF_CLEANUP = function()
     if Runtime.Unloaded then return end
     Runtime.Unloaded = true
-    for _, conn in ipairs(Runtime.Connections) do
-        pcall(function() conn:Disconnect() end)
-    end
+    for _, conn in ipairs(Runtime.Connections) do pcall(function() conn:Disconnect() end) end
     table.clear(Runtime.Connections)
     safeRemoveDrawing(Runtime.Drawings.FOV)
     safeRemoveDrawing(Runtime.Drawings.FOVFill)
@@ -2711,7 +2399,7 @@ _G.__PD_INTELLECTUAL_CLEANUP = function()
     if Runtime.WaterPlatform then pcall(function() Runtime.WaterPlatform:Destroy() end) end
     restoreCustomModel()
     pcall(function() GuiRoot:Destroy() end)
-    _G.__PD_INTELLECTUAL_CLEANUP = nil
+    _G.__K1NGCHEEF_CLEANUP = nil
 end
 
-notify("Intellectual", "Loaded on " .. tostring(Env.ExecutorName) .. " (RightShift to toggle)", 4)
+notify("k1ngcheef's vault", "Loaded on " .. tostring(Env.ExecutorName) .. " | Safe Mode: ON", 4)
