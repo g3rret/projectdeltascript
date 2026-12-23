@@ -1,6 +1,7 @@
 -- degrade/script.lua
 -- Luau / Roblox Client (x64, UNC / Potassium / Wave / Solara compatible)
--- Event-driven architecture, Safe Mode registry, Drawing overlay, Config persistence
+-- Rust-style survival instrumentation: Smart Wall-Phase Noclip, Sleeper-aware Overlay,
+-- Anti-overlap World Cache, Skeleton + Corner Box Renderer, Tweened UI
 
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -16,6 +17,7 @@ end
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local HttpService = game:GetService("HttpService")
@@ -35,6 +37,7 @@ local Env = {
     GetGC = typeof(getgc) == "function" and getgc or nil,
     FirePrompt = typeof(fireproximityprompt) == "function" and fireproximityprompt or nil,
     MouseMoveRel = typeof(mousemoverel) == "function" and mousemoverel or nil,
+    Mouse1Click = typeof(mouse1click) == "function" and mouse1click or nil,
     WriteFile = typeof(writefile) == "function" and writefile or nil,
     ReadFile = typeof(readfile) == "function" and readfile or nil,
     IsFile = typeof(isfile) == "function" and isfile or nil,
@@ -55,45 +58,52 @@ if Env.MakeFolder and Env.IsFolder then
 end
 
 -- ============================================================================
--- CONFIGURATION & SAFE MODE
+-- CONFIGURATION
 -- ============================================================================
 local Config = {
     UI = {
         Open = true,
         ToggleKey = Enum.KeyCode.RightShift,
-        Accent = Color3.fromRGB(210, 55, 70),
-        Bg = Color3.fromRGB(11, 12, 15),
-        Panel = Color3.fromRGB(17, 18, 23),
-        Card = Color3.fromRGB(23, 25, 31),
-        Border = Color3.fromRGB(46, 48, 58),
-        Text = Color3.fromRGB(236, 238, 242),
-        SubText = Color3.fromRGB(145, 150, 162),
-        Warn = Color3.fromRGB(235, 95, 95),
+        Accent = Color3.fromRGB(220, 58, 76),
+        AccentDim = Color3.fromRGB(150, 38, 52),
+        Bg = Color3.fromRGB(10, 11, 14),
+        Sidebar = Color3.fromRGB(14, 15, 20),
+        Panel = Color3.fromRGB(18, 20, 26),
+        Card = Color3.fromRGB(24, 27, 35),
+        CardHover = Color3.fromRGB(30, 34, 44),
+        Border = Color3.fromRGB(44, 48, 60),
+        Text = Color3.fromRGB(240, 242, 247),
+        SubText = Color3.fromRGB(148, 154, 168),
+        Good = Color3.fromRGB(82, 218, 138),
+        Warn = Color3.fromRGB(242, 102, 102),
+        ShowStatusHUD = true,
     },
     Settings = {
         SafeMode = true,
-        SelectedConfig = "default",
         ConfigName = "default",
     },
     Combat = {
         Enabled = false,
-        Mode = "Camera", -- "Camera" | "Mouse" | "Hook" (Hook requires SafeMode = false)
+        Mode = "Camera", -- "Camera" | "Mouse" | "Hook"
         Activation = "Hold", -- "Hold" | "Toggle"
         LockKey = Enum.UserInputType.MouseButton2,
         TargetBone = "Head", -- "Head" | "UpperTorso" | "HumanoidRootPart" | "Closest"
         TargetPlayers = true,
         TargetNPCs = true,
+        TargetSleepers = false,
         TeamCheck = true,
         VisibleCheck = true,
         IgnoreDowned = true,
-        FOV = 140,
+        FOV = 150,
         ShowFOV = true,
-        FOVColor = Color3.fromRGB(210, 55, 70),
-        Smoothness = 5,
-        MaxDistance = 600,
-        Prediction = false,
-        ProjectileSpeed = 1200,
-        -- Weapon tuning (SafeMode = false for GC/table writes)
+        FOVFilled = false,
+        FOVColor = Color3.fromRGB(220, 58, 76),
+        TargetLine = true,
+        Smoothness = 4,
+        MaxDistance = 650,
+        Prediction = true,
+        ProjectileSpeed = 1250,
+        Triggerbot = false,
         NoRecoil = false,
         NoSpread = false,
         FastReload = false,
@@ -101,30 +111,38 @@ local Config = {
     Visuals = {
         Enabled = true,
         TeamCheck = true,
+        ShowPlayers = true,
         ShowNPCs = true,
-        MaxDistance = 800,
-        Boxes = true,
-        BoxColor = Color3.fromRGB(235, 70, 85),
-        NPCColor = Color3.fromRGB(245, 175, 65),
+        ShowSleepers = true,
+        MaxDistance = 900,
+        SleeperMaxDistance = 450,
+        BoxStyle = "Corner", -- "Corner" | "Full" | "Off"
+        PlayerColor = Color3.fromRGB(235, 72, 88),
+        NPCColor = Color3.fromRGB(245, 178, 68),
+        SleeperColor = Color3.fromRGB(165, 145, 235),
         Names = true,
         Distance = true,
         HealthBar = true,
         Weapon = true,
+        Skeleton = false,
         HeadDot = false,
         Snaplines = false,
         Chams = false,
-        ChamsFill = Color3.fromRGB(210, 55, 70),
+        ChamsFill = Color3.fromRGB(220, 58, 76),
         ChamsOutline = Color3.fromRGB(255, 255, 255),
         ChamsTransparency = 0.55,
-        Crosshair = false,
+        Crosshair = true,
         CrosshairSize = 6,
     },
     World = {
         LootESP = false,
-        LootMaxDistance = 300,
-        LootColor = Color3.fromRGB(95, 220, 145),
+        LootMaxDistance = 220,
+        LootColor = Color3.fromRGB(92, 224, 148),
+        OreESP = false,
+        OreColor = Color3.fromRGB(245, 205, 85),
         ExtractESP = false,
-        ExtractColor = Color3.fromRGB(90, 185, 255),
+        ExtractColor = Color3.fromRGB(88, 188, 255),
+        DeclutterLabels = true,
         InstantInteract = false,
         AutoLoot = false,
         AutoLootRange = 14,
@@ -134,46 +152,53 @@ local Config = {
         CameraFOV = 85,
         ZoomHold = false,
         ZoomKey = Enum.KeyCode.Z,
-        ZoomFOV = 35,
+        ZoomFOV = 32,
     },
     Movement = {
+        Noclip = false,
+        NoclipKey = Enum.KeyCode.V,
+        NoclipMode = "SmartPhase", -- "SmartPhase" | "Full" | "CFrameStep"
+        GhostWalls = true, -- slightly fades phased walls so you see what you walk through
+        Fly = false,
+        FlyKey = Enum.KeyCode.F,
+        FlySpeed = 52,
         SpeedEnabled = false,
-        WalkSpeed = 24,
+        WalkSpeed = 26,
         JumpEnabled = false,
-        JumpPower = 60,
+        JumpPower = 62,
         InfJump = false,
-        Noclip = false, -- requires SafeMode = false
-        Fly = false, -- requires SafeMode = false
-        FlySpeed = 48,
-        NoFallDamage = false, -- requires SafeMode = false
     },
     Misc = {
         StaffDetector = true,
         UnloadOnStaff = false,
-        ServerHopKey = nil,
     },
 }
 
 -- ============================================================================
--- RUNTIME STATE (EVENT-DRIVEN CACHES)
+-- RUNTIME STATE
 -- ============================================================================
 local Runtime = {
     Unloaded = false,
     Connections = {},
-    KeybindCallbacks = {},
     AimHolding = false,
     AimToggleState = false,
     CurrentTarget = nil,
+    ListeningBind = nil,
+    BindCallbacks = {},
     Drawings = {
         FOV = nil,
+        FOVFill = nil,
+        TargetLine = nil,
         Crosshair = {},
-        Entities = {}, -- [Model] = { BoxOutline, Box, HealthBg, HealthBar, Name, Info, Snap, HeadDot }
-        World = {},    -- [Instance] = { Label }
+        Entities = {},
+        World = {},
     },
-    Highlights = {},   -- [Model] = Highlight
-    EntityCache = {},  -- [Model] = { IsPlayer, Player, Humanoid, Root, Head }
-    WorldCache = {},   -- [Instance] = { Kind = "Loot"|"Extract", Part = BasePart, Name = string }
-    PromptCache = {},  -- [ProximityPrompt] = { OrigHold = number }
+    Highlights = {},
+    EntityCache = {}, -- [Model] = { Kind = "Player"|"NPC"|"Sleeper", Player, Humanoid, Root, Head }
+    WorldCache = {},  -- [Instance] = { Kind = "Loot"|"Ore"|"Extract", Part, Name }
+    PromptCache = {}, -- [ProximityPrompt] = { OrigHold }
+    PhasedParts = {}, -- [BasePart] = { CanCollide = bool, LocalTransparencyModifier = number }
+    NoclipCharRestore = {}, -- [BasePart] = bool
     LightingBackup = {
         Brightness = Lighting.Brightness,
         ClockTime = Lighting.ClockTime,
@@ -185,7 +210,7 @@ local Runtime = {
     },
     OriginalFOV = Camera and Camera.FieldOfView or 70,
     LastLootTick = 0,
-    LastGunTick = 0,
+    LastTriggerTick = 0,
 }
 
 local function connect(signal, fn)
@@ -205,13 +230,17 @@ local function newDrawing(kind, props)
 end
 
 local function removeDrawing(d)
-    if d then
-        pcall(function() d:Remove() end)
-    end
+    if d then pcall(function() d:Remove() end) end
+end
+
+local function keyToString(key)
+    if not key then return "None" end
+    local s = tostring(key)
+    return s:gsub("Enum%.KeyCode%.", ""):gsub("Enum%.UserInputType%.", "")
 end
 
 -- ============================================================================
--- ENTITY & WORLD DISCOVERY (ZERO PER-FRAME DESCENDANT SCANS)
+-- ENTITY & WORLD DISCOVERY (SLEEPER-AWARE, ANTI-JUNK LOOT FILTER)
 -- ============================================================================
 local function isPlayerModel(model)
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -222,17 +251,31 @@ local function isPlayerModel(model)
     return false, nil
 end
 
+local function isSleeperName(name)
+    local lower = string.lower(name)
+    return string.find(lower, "(sleeping)", 1, true) ~= nil
+        or string.find(lower, "sleeper", 1, true) ~= nil
+end
+
 local function tryRegisterEntity(model)
     if Runtime.Unloaded or not model or not model:IsA("Model") then return end
     if model == LocalPlayer.Character then return end
     if Runtime.EntityCache[model] then return end
 
     local hum = model:FindFirstChildOfClass("Humanoid")
-    local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+    local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso")
     if not hum or not root then return end
 
     local isPlr, plr = isPlayerModel(model)
+    local kind = "NPC"
+    if isPlr then
+        kind = "Player"
+    elseif isSleeperName(model.Name) then
+        kind = "Sleeper"
+    end
+
     Runtime.EntityCache[model] = {
+        Kind = kind,
         IsPlayer = isPlr,
         Player = plr,
         Humanoid = hum,
@@ -245,7 +288,13 @@ local function unregisterEntity(model)
     Runtime.EntityCache[model] = nil
     local entry = Runtime.Drawings.Entities[model]
     if entry then
-        for _, d in pairs(entry) do removeDrawing(d) end
+        for _, v in pairs(entry) do
+            if type(v) == "table" then
+                for _, d in pairs(v) do removeDrawing(d) end
+            else
+                removeDrawing(v)
+            end
+        end
         Runtime.Drawings.Entities[model] = nil
     end
     local hl = Runtime.Highlights[model]
@@ -255,21 +304,38 @@ local function unregisterEntity(model)
     end
 end
 
-local LOOT_KEYWORDS = { "loot", "crate", "chest", "bag", "backpack", "drop", "ammo", "med", "supply", "stash", "box", "weapon", "gun" }
-local EXTRACT_KEYWORDS = { "extract", "exfil", "escape", "evac", "heli", "bunker" }
+-- Clean container / loot / ore / extract classifier (filters out sub-parts like Lid, Handle, Kit_Wood_2, T:0,...)
+local JUNK_SUBPARTS = {
+    "lid", "handle", "hinge", "latch", "lock", "door", "kit_", "t:", "mesh", "part", "union", "wedge", "corner", "trim", "plank"
+}
+local CONTAINER_KEYWORDS = {
+    "wood box", "wooden box", "large box", "small box", "crate", "chest", "backpack", "bag", "corpse",
+    "drop", "stash", "barrel", "tool cupboard", "cupboard", "furnace", "workbench", "airdrop", "supply", "ammo", "med"
+}
+local ORE_KEYWORDS = { "ore", "sulfur", "metal node", "stone node", "iron", "coal", "node" }
+local EXTRACT_KEYWORDS = { "extract", "exfil", "escape", "evac", "heli" }
 
-local function classifyWorldInstance(inst)
-    local nameLower = string.lower(inst.Name)
-    local parentName = inst.Parent and string.lower(inst.Parent.Name) or ""
-    for _, kw in ipairs(EXTRACT_KEYWORDS) do
-        if string.find(nameLower, kw, 1, true) or string.find(parentName, kw, 1, true) then
-            return "Extract"
+local function isJunkName(name)
+    local lower = string.lower(name)
+    if string.sub(lower, 1, 2) == "t:" then return true end
+    for _, j in ipairs(JUNK_SUBPARTS) do
+        if string.find(lower, j, 1, true) then
+            return true
         end
     end
-    for _, kw in ipairs(LOOT_KEYWORDS) do
-        if string.find(nameLower, kw, 1, true) or string.find(parentName, kw, 1, true) then
-            return "Loot"
-        end
+    return false
+end
+
+local function classifyWorldName(name)
+    local lower = string.lower(name)
+    for _, kw in ipairs(EXTRACT_KEYWORDS) do
+        if string.find(lower, kw, 1, true) then return "Extract" end
+    end
+    for _, kw in ipairs(ORE_KEYWORDS) do
+        if string.find(lower, kw, 1, true) then return "Ore" end
+    end
+    for _, kw in ipairs(CONTAINER_KEYWORDS) do
+        if string.find(lower, kw, 1, true) then return "Loot" end
     end
     return nil
 end
@@ -282,6 +348,27 @@ local function getAttachPart(inst)
     return nil
 end
 
+-- Walk up from a ProximityPrompt to find the meaningful container Model (not "Lid" or "Handle")
+local function resolvePromptContainer(prompt)
+    local cur = prompt.Parent
+    local bestModel = nil
+    local depth = 0
+    while cur and cur ~= Workspace and depth < 5 do
+        if cur:IsA("Model") then
+            if Runtime.EntityCache[cur] then return nil end
+            if not isJunkName(cur.Name) then
+                bestModel = cur
+                if classifyWorldName(cur.Name) then
+                    return cur
+                end
+            end
+        end
+        cur = cur.Parent
+        depth = depth + 1
+    end
+    return bestModel
+end
+
 local function tryRegisterWorld(inst)
     if Runtime.Unloaded or not inst then return end
     if inst:IsA("ProximityPrompt") then
@@ -291,22 +378,20 @@ local function tryRegisterWorld(inst)
                 pcall(function() inst.HoldDuration = 0 end)
             end
         end
-        local parentModel = inst:FindFirstAncestorOfClass("Model") or inst.Parent
-        if parentModel and not Runtime.WorldCache[parentModel] and not Runtime.EntityCache[parentModel] then
-            local part = getAttachPart(parentModel)
+        local container = resolvePromptContainer(inst)
+        if container and not Runtime.WorldCache[container] and not Runtime.EntityCache[container] then
+            local part = getAttachPart(container)
             if part then
-                local kind = classifyWorldInstance(parentModel) or "Loot"
-                Runtime.WorldCache[parentModel] = { Kind = kind, Part = part, Name = parentModel.Name }
+                local kind = classifyWorldName(container.Name) or "Loot"
+                Runtime.WorldCache[container] = { Kind = kind, Part = part, Name = container.Name }
             end
         end
         return
     end
 
-    if (inst:IsA("Model") or inst:IsA("BasePart")) and not Runtime.EntityCache[inst] then
-        if inst:FindFirstAncestorOfClass("Model") and Runtime.EntityCache[inst:FindFirstAncestorOfClass("Model")] then
-            return
-        end
-        local kind = classifyWorldInstance(inst)
+    if inst:IsA("Model") and not Runtime.EntityCache[inst] and not Runtime.WorldCache[inst] then
+        if isJunkName(inst.Name) then return end
+        local kind = classifyWorldName(inst.Name)
         if kind then
             local part = getAttachPart(inst)
             if part then
@@ -348,16 +433,13 @@ connect(Players.PlayerRemoving, function(plr)
     if plr.Character then unregisterEntity(plr.Character) end
 end)
 
--- Initial bounded seed of Workspace
 task.spawn(function()
     for _, desc in ipairs(Workspace:GetDescendants()) do
         if Runtime.Unloaded then break end
         if desc:IsA("Model") and desc:FindFirstChildOfClass("Humanoid") then
             tryRegisterEntity(desc)
-        elseif desc:IsA("ProximityPrompt") or desc:IsA("Model") or desc:IsA("BasePart") then
-            if desc:IsA("ProximityPrompt") or classifyWorldInstance(desc) then
-                tryRegisterWorld(desc)
-            end
+        elseif desc:IsA("ProximityPrompt") or desc:IsA("Model") then
+            tryRegisterWorld(desc)
         end
     end
 end)
@@ -370,40 +452,36 @@ connect(Workspace.DescendantAdded, function(desc)
         task.defer(tryRegisterEntity, desc)
         task.defer(tryRegisterWorld, desc)
     elseif desc:IsA("ProximityPrompt") then
-        tryRegisterWorld(desc)
+        task.defer(tryRegisterWorld, desc)
     end
 end)
 
 connect(Workspace.DescendantRemoving, function(desc)
-    if Runtime.EntityCache[desc] then
-        unregisterEntity(desc)
-    end
-    if Runtime.WorldCache[desc] or Runtime.PromptCache[desc] then
-        unregisterWorld(desc)
-    end
+    if Runtime.EntityCache[desc] then unregisterEntity(desc) end
+    if Runtime.WorldCache[desc] or Runtime.PromptCache[desc] then unregisterWorld(desc) end
 end)
 
 -- ============================================================================
--- HELPER QUERIES (TEAM, VISIBILITY, BONE, TOOL)
+-- TARGET QUERIES & SMART NOCLIP ENGINE
 -- ============================================================================
-local function isTeammate(entity)
-    if not entity.IsPlayer or not entity.Player then return false end
-    if LocalPlayer.Team and entity.Player.Team then
-        return LocalPlayer.Team == entity.Player.Team
+local function isTeammate(ent)
+    if not ent.IsPlayer or not ent.Player then return false end
+    if LocalPlayer.Team and ent.Player.Team then
+        return LocalPlayer.Team == ent.Player.Team
     end
     local mySquad = LocalPlayer:GetAttribute("Squad") or LocalPlayer:GetAttribute("Team")
-    local theirSquad = entity.Player:GetAttribute("Squad") or entity.Player:GetAttribute("Team")
+    local theirSquad = ent.Player:GetAttribute("Squad") or ent.Player:GetAttribute("Team")
     if mySquad ~= nil and theirSquad ~= nil then
         return mySquad == theirSquad
     end
     return false
 end
 
-local function isAlive(entity)
-    local hum = entity.Humanoid
+local function isAlive(ent)
+    local hum = ent.Humanoid
     if not hum or hum.Health <= 0 then return false end
     if Config.Combat.IgnoreDowned then
-        if hum:GetAttribute("Downed") == true or hum.Parent:GetAttribute("Downed") == true then
+        if hum:GetAttribute("Downed") == true or (hum.Parent and hum.Parent:GetAttribute("Downed") == true) then
             return false
         end
     end
@@ -418,7 +496,7 @@ local function getTargetPart(model, preference)
             local p = model:FindFirstChild(name)
             if p and p:IsA("BasePart") then
                 local sp, onScreen = Camera:WorldToViewportPoint(p.Position)
-                if onScreen then
+                if onScreen and sp.Z > 0 then
                     local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
                     if d < bestDist then
                         bestDist = d
@@ -432,46 +510,221 @@ local function getTargetPart(model, preference)
     return model:FindFirstChild(preference)
         or model:FindFirstChild("Head")
         or model:FindFirstChild("UpperTorso")
+        or model:FindFirstChild("Torso")
         or model:FindFirstChild("HumanoidRootPart")
 end
 
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
-rayParams.IgnoreWater = true
+local visRayParams = RaycastParams.new()
+visRayParams.FilterType = Enum.RaycastFilterType.Exclude
+visRayParams.IgnoreWater = true
 
 local function isVisible(part, model)
     if not Config.Combat.VisibleCheck then return true end
     local origin = Camera.CFrame.Position
     local dir = part.Position - origin
-    rayParams.FilterDescendantsInstances = { LocalPlayer.Character, Camera }
-    local hit = Workspace:Raycast(origin, dir, rayParams)
+    visRayParams.FilterDescendantsInstances = { LocalPlayer.Character, Camera }
+    local hit = Workspace:Raycast(origin, dir, visRayParams)
     if not hit then return true end
     return hit.Instance:IsDescendantOf(model)
 end
 
 local function getHeldWeaponName(model)
     local tool = model:FindFirstChildOfClass("Tool")
-    if tool then return tool.Name end
-    return ""
+    return tool and tool.Name or ""
 end
 
+-- Smart Wall-Phase & Noclip restoration
+local function restorePhasedParts()
+    for part, saved in pairs(Runtime.PhasedParts) do
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = saved.CanCollide
+                part.LocalTransparencyModifier = saved.LocalTransparencyModifier
+            end)
+        end
+    end
+    table.clear(Runtime.PhasedParts)
+end
+
+local function restoreNoclipCharacter()
+    for part, orig in pairs(Runtime.NoclipCharRestore) do
+        if part and part.Parent then
+            pcall(function() part.CanCollide = orig end)
+        end
+    end
+    table.clear(Runtime.NoclipCharRestore)
+end
+
+local phaseRayParams = RaycastParams.new()
+phaseRayParams.FilterType = Enum.RaycastFilterType.Exclude
+phaseRayParams.IgnoreWater = true
+
+local function isTerrainOrFloor(hitResult, rootPos)
+    local inst = hitResult.Instance
+    if not inst or inst:IsA("Terrain") then return true end
+    -- Keep flat ground/floors directly beneath feet solid in SmartPhase
+    if hitResult.Normal.Y > 0.72 and hitResult.Position.Y < (rootPos.Y - 1.5) then
+        return true
+    end
+    return false
+end
+
+local function phasePart(part)
+    if not part or not part:IsA("BasePart") or part:IsA("Terrain") then return end
+    if not Runtime.PhasedParts[part] then
+        Runtime.PhasedParts[part] = {
+            CanCollide = part.CanCollide,
+            LocalTransparencyModifier = part.LocalTransparencyModifier,
+        }
+    end
+    part.CanCollide = false
+    if Config.Movement.GhostWalls then
+        part.LocalTransparencyModifier = math.max(part.LocalTransparencyModifier, 0.45)
+    end
+end
+
+-- Run Noclip on Stepped (right before physics solver!)
+connect(RunService.Stepped, function()
+    if Runtime.Unloaded then return end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+    if not Config.Movement.Noclip or not char or not root then
+        if next(Runtime.PhasedParts) ~= nil then restorePhasedParts() end
+        if next(Runtime.NoclipCharRestore) ~= nil then restoreNoclipCharacter() end
+        return
+    end
+
+    if Config.Movement.NoclipMode == "Full" then
+        restorePhasedParts()
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if Runtime.NoclipCharRestore[part] == nil then
+                    Runtime.NoclipCharRestore[part] = part.CanCollide
+                end
+                part.CanCollide = false
+            end
+        end
+        -- Floor support if not flying so you don't plummet endlessly unless holding Ctrl
+        if not Config.Movement.Fly and hum then
+            phaseRayParams.FilterDescendantsInstances = { char }
+            local down = Workspace:Raycast(root.Position, Vector3.new(0, -6, 0), phaseRayParams)
+            if down and not UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+                local vel = root.AssemblyLinearVelocity
+                if vel.Y < 0 then
+                    root.AssemblyLinearVelocity = Vector3.new(vel.X, 0, vel.Z)
+                end
+            end
+        end
+        return
+    end
+
+    -- SmartPhase / CFrameStep: Phase through any player-placed buildings, walls, doors, rocks
+    restoreNoclipCharacter()
+    phaseRayParams.FilterDescendantsInstances = { char, Camera }
+
+    local moveDir = hum and hum.MoveDirection or Vector3.zero
+    local lookFlat = Camera and Vector3.new(Camera.CFrame.LookVector.X, 0, Camera.CFrame.LookVector.Z) or Vector3.new(0, 0, -1)
+    if lookFlat.Magnitude > 0.01 then lookFlat = lookFlat.Unit end
+
+    local checkDirs = {}
+    if moveDir.Magnitude > 0.05 then
+        table.insert(checkDirs, moveDir.Unit)
+    end
+    table.insert(checkDirs, lookFlat)
+    table.insert(checkDirs, -lookFlat)
+    table.insert(checkDirs, Camera and Camera.CFrame.RightVector or Vector3.xAxis)
+    table.insert(checkDirs, Camera and -Camera.CFrame.RightVector or -Vector3.xAxis)
+
+    local stillTouching = {}
+    local heights = { -1.2, 0.2, 1.6 }
+    for _, h in ipairs(heights) do
+        local origin = root.Position + Vector3.new(0, h, 0)
+        for _, dir in ipairs(checkDirs) do
+            local hit = Workspace:Raycast(origin, dir * 6.5, phaseRayParams)
+            if hit and hit.Instance and not isTerrainOrFloor(hit, root.Position) then
+                stillTouching[hit.Instance] = true
+                phasePart(hit.Instance)
+                -- Also phase sibling parts of a door/wall model if close
+                if hit.Instance.Parent and hit.Instance.Parent:IsA("Model") and hit.Instance.Parent ~= Workspace then
+                    for _, sib in ipairs(hit.Instance.Parent:GetChildren()) do
+                        if sib:IsA("BasePart") and (sib.Position - root.Position).Magnitude < 10 then
+                            stillTouching[sib] = true
+                            phasePart(sib)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- OverlapBox around character torso/head to keep currently intersected walls phased
+    local overlapParams = OverlapParams.new()
+    overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+    overlapParams.FilterDescendantsInstances = { char }
+    local nearby = Workspace:GetPartBoundsInBox(root.CFrame, Vector3.new(5.5, 5.5, 5.5), overlapParams)
+    for _, part in ipairs(nearby) do
+        if part:IsA("BasePart") and not part:IsA("Terrain") then
+            if part.Position.Y > (root.Position.Y - 2.2) or part.Size.Y > 3.5 then
+                stillTouching[part] = true
+                phasePart(part)
+            end
+        end
+    end
+
+    -- Restore parts we have walked past
+    for part, saved in pairs(Runtime.PhasedParts) do
+        if not stillTouching[part] then
+            if part and part.Parent then
+                pcall(function()
+                    part.CanCollide = saved.CanCollide
+                    part.LocalTransparencyModifier = saved.LocalTransparencyModifier
+                end)
+            end
+            Runtime.PhasedParts[part] = nil
+        end
+    end
+
+    -- Optional CFrameStep assist if pressing into a wall
+    if Config.Movement.NoclipMode == "CFrameStep" and moveDir.Magnitude > 0.05 then
+        root.CFrame = root.CFrame + (moveDir.Unit * 0.35)
+    end
+end)
+
 -- ============================================================================
--- COMBAT ENGINE & SAFE HOOK
+-- COMBAT ENGINE
 -- ============================================================================
 Runtime.Drawings.FOV = newDrawing("Circle", {
     Visible = false,
-    Thickness = 1.2,
-    NumSides = 64,
+    Thickness = 1.4,
+    NumSides = 72,
     Filled = false,
     Color = Config.Combat.FOVColor,
     Transparency = 0.85,
 })
 
+Runtime.Drawings.FOVFill = newDrawing("Circle", {
+    Visible = false,
+    Thickness = 1,
+    NumSides = 72,
+    Filled = true,
+    Color = Config.Combat.FOVColor,
+    Transparency = 0.08,
+})
+
+Runtime.Drawings.TargetLine = newDrawing("Line", {
+    Visible = false,
+    Thickness = 1.2,
+    Color = Config.Combat.FOVColor,
+    Transparency = 0.75,
+})
+
 for i = 1, 4 do
     Runtime.Drawings.Crosshair[i] = newDrawing("Line", {
         Visible = false,
-        Thickness = 1.4,
-        Color = Color3.fromRGB(240, 240, 245),
+        Thickness = 1.5,
+        Color = Color3.fromRGB(245, 245, 250),
         Transparency = 0.9,
     })
 end
@@ -483,7 +736,9 @@ local function selectBestTarget()
 
     for model, ent in pairs(Runtime.EntityCache) do
         if model.Parent and ent.Root and ent.Root.Parent and isAlive(ent) then
-            local allow = (ent.IsPlayer and Config.Combat.TargetPlayers) or ((not ent.IsPlayer) and Config.Combat.TargetNPCs)
+            local allow = (ent.Kind == "Player" and Config.Combat.TargetPlayers)
+                or (ent.Kind == "NPC" and Config.Combat.TargetNPCs)
+                or (ent.Kind == "Sleeper" and Config.Combat.TargetSleepers)
             if allow and not (Config.Combat.TeamCheck and isTeammate(ent)) then
                 local dist3D = (ent.Root.Position - Camera.CFrame.Position).Magnitude
                 if dist3D <= Config.Combat.MaxDistance then
@@ -524,7 +779,6 @@ local function isAimActive()
     return Runtime.AimHolding
 end
 
--- Optional namecall hook (only active when SafeMode = false and Mode == "Hook")
 if Env.HookMeta and Env.GetNamecall and Env.CheckCaller then
     local oldNamecall
     oldNamecall = Env.HookMeta(game, "__namecall", Env.NewCClosure(function(self, ...)
@@ -558,7 +812,6 @@ local function applyWeaponMods()
     if Config.Settings.SafeMode then return end
     if not (Config.Combat.NoRecoil or Config.Combat.NoSpread or Config.Combat.FastReload) then return end
 
-    -- Attribute-based tool configs on equipped tool
     local char = LocalPlayer.Character
     local tool = char and char:FindFirstChildOfClass("Tool")
     if tool then
@@ -576,23 +829,20 @@ local function applyWeaponMods()
         end
     end
 
-    -- GC table scan (rate-limited by caller)
     if Env.GetGC then
         for _, obj in ipairs(Env.GetGC(true)) do
             if type(obj) == "table" then
                 if Config.Combat.NoRecoil then
-                    if rawget(obj, "Recoil") ~= nil and type(rawget(obj, "Recoil")) == "number" then rawset(obj, "Recoil", 0) end
-                    if rawget(obj, "VerticalRecoil") ~= nil and type(rawget(obj, "VerticalRecoil")) == "number" then rawset(obj, "VerticalRecoil", 0) end
-                    if rawget(obj, "HorizontalRecoil") ~= nil and type(rawget(obj, "HorizontalRecoil")) == "number" then rawset(obj, "HorizontalRecoil", 0) end
+                    if type(rawget(obj, "Recoil")) == "number" then rawset(obj, "Recoil", 0) end
+                    if type(rawget(obj, "VerticalRecoil")) == "number" then rawset(obj, "VerticalRecoil", 0) end
+                    if type(rawget(obj, "HorizontalRecoil")) == "number" then rawset(obj, "HorizontalRecoil", 0) end
                 end
                 if Config.Combat.NoSpread then
-                    if rawget(obj, "Spread") ~= nil and type(rawget(obj, "Spread")) == "number" then rawset(obj, "Spread", 0) end
-                    if rawget(obj, "MaxSpread") ~= nil and type(rawget(obj, "MaxSpread")) == "number" then rawset(obj, "MaxSpread", 0) end
+                    if type(rawget(obj, "Spread")) == "number" then rawset(obj, "Spread", 0) end
+                    if type(rawget(obj, "MaxSpread")) == "number" then rawset(obj, "MaxSpread", 0) end
                 end
-                if Config.Combat.FastReload then
-                    if rawget(obj, "ReloadTime") ~= nil and type(rawget(obj, "ReloadTime")) == "number" then
-                        rawset(obj, "ReloadTime", math.min(rawget(obj, "ReloadTime"), 0.2))
-                    end
+                if Config.Combat.FastReload and type(rawget(obj, "ReloadTime")) == "number" then
+                    rawset(obj, "ReloadTime", math.min(rawget(obj, "ReloadTime"), 0.2))
                 end
             end
         end
@@ -600,19 +850,40 @@ local function applyWeaponMods()
 end
 
 -- ============================================================================
--- VISUALS RENDERER
+-- VISUALS RENDERER (CORNER BOXES, SKELETON, ANTI-OVERLAP WORLD)
 -- ============================================================================
+local SKELETON_LINKS = {
+    { "Head", "UpperTorso" },
+    { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" },
+    { "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" },
+    { "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" },
+    { "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" },
+}
+
 local function ensureESPEntry(model)
     local entry = Runtime.Drawings.Entities[model]
     if entry then return entry end
+
+    local corners = {}
+    for i = 1, 8 do
+        corners[i] = newDrawing("Line", { Visible = false, Thickness = 1.6, Color = Config.Visuals.PlayerColor })
+    end
+    local skel = {}
+    for i = 1, #SKELETON_LINKS do
+        skel[i] = newDrawing("Line", { Visible = false, Thickness = 1.2, Color = Config.Visuals.PlayerColor, Transparency = 0.85 })
+    end
+
     entry = {
         BoxOutline = newDrawing("Square", { Visible = false, Thickness = 2.6, Color = Color3.new(0, 0, 0), Filled = false }),
-        Box = newDrawing("Square", { Visible = false, Thickness = 1.2, Color = Config.Visuals.BoxColor, Filled = false }),
-        HealthBg = newDrawing("Line", { Visible = false, Thickness = 3.2, Color = Color3.new(0, 0, 0) }),
-        HealthBar = newDrawing("Line", { Visible = false, Thickness = 1.6, Color = Color3.fromRGB(90, 235, 110) }),
+        Box = newDrawing("Square", { Visible = false, Thickness = 1.2, Color = Config.Visuals.PlayerColor, Filled = false }),
+        Corners = corners,
+        Skeleton = skel,
+        HealthBg = newDrawing("Line", { Visible = false, Thickness = 3.4, Color = Color3.new(0, 0, 0) }),
+        HealthBar = newDrawing("Line", { Visible = false, Thickness = 1.8, Color = Color3.fromRGB(85, 235, 115) }),
         Name = newDrawing("Text", { Visible = false, Size = 13, Center = true, Outline = true, Color = Color3.new(1, 1, 1) }),
         Info = newDrawing("Text", { Visible = false, Size = 12, Center = true, Outline = true, Color = Color3.fromRGB(205, 210, 220) }),
-        Snap = newDrawing("Line", { Visible = false, Thickness = 1.0, Color = Config.Visuals.BoxColor, Transparency = 0.7 }),
+        Snap = newDrawing("Line", { Visible = false, Thickness = 1.0, Color = Config.Visuals.PlayerColor, Transparency = 0.65 }),
         HeadDot = newDrawing("Circle", { Visible = false, Radius = 3, Filled = true, Color = Color3.fromRGB(255, 255, 255) }),
     }
     Runtime.Drawings.Entities[model] = entry
@@ -620,8 +891,36 @@ local function ensureESPEntry(model)
 end
 
 local function hideESPEntry(entry)
-    for _, d in pairs(entry) do
-        if d then d.Visible = false end
+    for _, v in pairs(entry) do
+        if type(v) == "table" then
+            for _, d in pairs(v) do if d then d.Visible = false end end
+        elseif v then
+            v.Visible = false
+        end
+    end
+end
+
+local function drawCornerBox(corners, x, y, w, h, color)
+    local lenW = math.max(w * 0.28, 4)
+    local lenH = math.max(h * 0.22, 4)
+    local pts = {
+        { Vector2.new(x, y), Vector2.new(x + lenW, y) },
+        { Vector2.new(x, y), Vector2.new(x, y + lenH) },
+        { Vector2.new(x + w, y), Vector2.new(x + w - lenW, y) },
+        { Vector2.new(x + w, y), Vector2.new(x + w, y + lenH) },
+        { Vector2.new(x, y + h), Vector2.new(x + lenW, y + h) },
+        { Vector2.new(x, y + h), Vector2.new(x, y + h - lenH) },
+        { Vector2.new(x + w, y + h), Vector2.new(x + w - lenW, y + h) },
+        { Vector2.new(x + w, y + h), Vector2.new(x + w, y + h - lenH) },
+    }
+    for i = 1, 8 do
+        local l = corners[i]
+        if l then
+            l.From = pts[i][1]
+            l.To = pts[i][2]
+            l.Color = color
+            l.Visible = true
+        end
     end
 end
 
@@ -631,17 +930,22 @@ local function updateEntityVisuals()
 
     for model, ent in pairs(Runtime.EntityCache) do
         local entry = ensureESPEntry(model)
+        local kindAllowed = (ent.Kind == "Player" and Config.Visuals.ShowPlayers)
+            or (ent.Kind == "NPC" and Config.Visuals.ShowNPCs)
+            or (ent.Kind == "Sleeper" and Config.Visuals.ShowSleepers)
+
         if not Config.Visuals.Enabled
+            or not kindAllowed
             or not model.Parent
             or not ent.Root
             or not ent.Root.Parent
             or not isAlive(ent)
-            or (not ent.IsPlayer and not Config.Visuals.ShowNPCs)
             or (Config.Visuals.TeamCheck and isTeammate(ent)) then
             hideESPEntry(entry)
         else
             local dist = (ent.Root.Position - camPos).Magnitude
-            if dist > Config.Visuals.MaxDistance then
+            local maxD = (ent.Kind == "Sleeper") and Config.Visuals.SleeperMaxDistance or Config.Visuals.MaxDistance
+            if dist > maxD then
                 hideESPEntry(entry)
             else
                 local rootPos, onScreen = Camera:WorldToViewportPoint(ent.Root.Position)
@@ -655,9 +959,13 @@ local function updateEntityVisuals()
                     local boxW = boxH * 0.58
                     local boxX = rootPos.X - boxW * 0.5
                     local boxY = topVec.Y
-                    local color = ent.IsPlayer and Config.Visuals.BoxColor or Config.Visuals.NPCColor
 
-                    if Config.Visuals.Boxes then
+                    local color = Config.Visuals.PlayerColor
+                    if ent.Kind == "NPC" then color = Config.Visuals.NPCColor
+                    elseif ent.Kind == "Sleeper" then color = Config.Visuals.SleeperColor end
+
+                    if Config.Visuals.BoxStyle == "Full" then
+                        for _, c in ipairs(entry.Corners) do if c then c.Visible = false end end
                         if entry.BoxOutline then
                             entry.BoxOutline.Position = Vector2.new(boxX, boxY)
                             entry.BoxOutline.Size = Vector2.new(boxW, boxH)
@@ -669,9 +977,14 @@ local function updateEntityVisuals()
                             entry.Box.Color = color
                             entry.Box.Visible = true
                         end
+                    elseif Config.Visuals.BoxStyle == "Corner" then
+                        if entry.BoxOutline then entry.BoxOutline.Visible = false end
+                        if entry.Box then entry.Box.Visible = false end
+                        drawCornerBox(entry.Corners, boxX, boxY, boxW, boxH, color)
                     else
                         if entry.BoxOutline then entry.BoxOutline.Visible = false end
                         if entry.Box then entry.Box.Visible = false end
+                        for _, c in ipairs(entry.Corners) do if c then c.Visible = false end end
                     end
 
                     if Config.Visuals.HealthBar and ent.Humanoid then
@@ -685,7 +998,7 @@ local function updateEntityVisuals()
                         if entry.HealthBar then
                             entry.HealthBar.From = Vector2.new(barX, boxY + boxH)
                             entry.HealthBar.To = Vector2.new(barX, boxY + boxH - (boxH * pct))
-                            entry.HealthBar.Color = Color3.fromRGB(math.floor(255 * (1 - pct)), math.floor(235 * pct), 65)
+                            entry.HealthBar.Color = Color3.fromRGB(math.floor(255 * (1 - pct)), math.floor(235 * pct), 70)
                             entry.HealthBar.Visible = true
                         end
                     else
@@ -694,8 +1007,10 @@ local function updateEntityVisuals()
                     end
 
                     if Config.Visuals.Names and entry.Name then
-                        local displayName = ent.IsPlayer and ent.Player and ent.Player.Name or ("[NPC] " .. model.Name)
-                        entry.Name.Text = displayName
+                        local label = ent.IsPlayer and ent.Player and ent.Player.Name or model.Name
+                        if ent.Kind == "NPC" then label = "[NPC] " .. label
+                        elseif ent.Kind == "Sleeper" then label = "[ZZZ] " .. label:gsub("%s*%(sleeping%)", "") end
+                        entry.Name.Text = label
                         entry.Name.Position = Vector2.new(rootPos.X, boxY - 15)
                         entry.Name.Color = color
                         entry.Name.Visible = true
@@ -717,6 +1032,30 @@ local function updateEntityVisuals()
                         entry.Info.Visible = true
                     elseif entry.Info then
                         entry.Info.Visible = false
+                    end
+
+                    if Config.Visuals.Skeleton then
+                        for i, link in ipairs(SKELETON_LINKS) do
+                            local l = entry.Skeleton[i]
+                            local p1 = model:FindFirstChild(link[1])
+                            local p2 = model:FindFirstChild(link[2])
+                            if l and p1 and p2 then
+                                local s1, on1 = Camera:WorldToViewportPoint(p1.Position)
+                                local s2, on2 = Camera:WorldToViewportPoint(p2.Position)
+                                if on1 and on2 and s1.Z > 0 and s2.Z > 0 then
+                                    l.From = Vector2.new(s1.X, s1.Y)
+                                    l.To = Vector2.new(s2.X, s2.Y)
+                                    l.Color = color
+                                    l.Visible = true
+                                else
+                                    l.Visible = false
+                                end
+                            elseif l then
+                                l.Visible = false
+                            end
+                        end
+                    else
+                        for _, l in ipairs(entry.Skeleton) do if l then l.Visible = false end end
                     end
 
                     if Config.Visuals.Snaplines and entry.Snap then
@@ -747,11 +1086,14 @@ end
 
 local function updateChams()
     for model, ent in pairs(Runtime.EntityCache) do
+        local kindAllowed = (ent.Kind == "Player" and Config.Visuals.ShowPlayers)
+            or (ent.Kind == "NPC" and Config.Visuals.ShowNPCs)
+            or (ent.Kind == "Sleeper" and Config.Visuals.ShowSleepers)
         local shouldHighlight = Config.Visuals.Enabled
             and Config.Visuals.Chams
+            and kindAllowed
             and model.Parent
             and isAlive(ent)
-            and (ent.IsPlayer or Config.Visuals.ShowNPCs)
             and not (Config.Visuals.TeamCheck and isTeammate(ent))
 
         local hl = Runtime.Highlights[model]
@@ -763,7 +1105,8 @@ local function updateChams()
                 hl.Parent = model
                 Runtime.Highlights[model] = hl
             end
-            hl.FillColor = ent.IsPlayer and Config.Visuals.ChamsFill or Config.Visuals.NPCColor
+            hl.FillColor = (ent.Kind == "Player") and Config.Visuals.ChamsFill
+                or ((ent.Kind == "Sleeper") and Config.Visuals.SleeperColor or Config.Visuals.NPCColor)
             hl.OutlineColor = Config.Visuals.ChamsOutline
             hl.FillTransparency = Config.Visuals.ChamsTransparency
             hl.OutlineTransparency = 0.1
@@ -776,6 +1119,8 @@ end
 
 local function updateWorldVisuals()
     local camPos = Camera.CFrame.Position
+    local placedScreenPts = {}
+
     for inst, info in pairs(Runtime.WorldCache) do
         local entry = Runtime.Drawings.World[inst]
         if not entry then
@@ -783,7 +1128,10 @@ local function updateWorldVisuals()
             Runtime.Drawings.World[inst] = entry
         end
 
-        local enabled = (info.Kind == "Loot" and Config.World.LootESP) or (info.Kind == "Extract" and Config.World.ExtractESP)
+        local enabled = (info.Kind == "Loot" and Config.World.LootESP)
+            or (info.Kind == "Ore" and Config.World.OreESP)
+            or (info.Kind == "Extract" and Config.World.ExtractESP)
+
         if not enabled or not inst.Parent or not info.Part or not info.Part.Parent then
             if entry.Label then entry.Label.Visible = false end
         else
@@ -794,9 +1142,22 @@ local function updateWorldVisuals()
             else
                 local sp, onScreen = Camera:WorldToViewportPoint(info.Part.Position)
                 if onScreen and sp.Z > 0 and entry.Label then
+                    local yPos = sp.Y
+                    if Config.World.DeclutterLabels then
+                        for _, prev in ipairs(placedScreenPts) do
+                            if math.abs(prev.X - sp.X) < 75 and math.abs(prev.Y - yPos) < 13 then
+                                yPos = prev.Y - 14
+                            end
+                        end
+                        table.insert(placedScreenPts, Vector2.new(sp.X, yPos))
+                    end
+                    local col = Config.World.LootColor
+                    if info.Kind == "Ore" then col = Config.World.OreColor
+                    elseif info.Kind == "Extract" then col = Config.World.ExtractColor end
+
                     entry.Label.Text = string.format("%s [%dm]", info.Name, math.floor(dist))
-                    entry.Label.Position = Vector2.new(sp.X, sp.Y)
-                    entry.Label.Color = (info.Kind == "Extract") and Config.World.ExtractColor or Config.World.LootColor
+                    entry.Label.Position = Vector2.new(sp.X, yPos)
+                    entry.Label.Color = col
                     entry.Label.Visible = true
                 elseif entry.Label then
                     entry.Label.Visible = false
@@ -824,15 +1185,7 @@ local function updateMovementAndWorld()
         end
     end
 
-    if char and not Config.Settings.SafeMode and Config.Movement.Noclip then
-        for _, part in ipairs(char:GetDescendants()) do
-            if part:IsA("BasePart") and part.CanCollide then
-                part.CanCollide = false
-            end
-        end
-    end
-
-    if root and not Config.Settings.SafeMode and Config.Movement.Fly then
+    if root and Config.Movement.Fly then
         local dir = Vector3.zero
         if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + Camera.CFrame.LookVector end
         if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - Camera.CFrame.LookVector end
@@ -843,7 +1196,7 @@ local function updateMovementAndWorld()
         if dir.Magnitude > 0 then
             root.AssemblyLinearVelocity = dir.Unit * Config.Movement.FlySpeed
         else
-            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyLinearVelocity = Vector3.new(0, 0.85, 0)
         end
     end
 
@@ -866,7 +1219,6 @@ local function updateMovementAndWorld()
         Camera.FieldOfView = Config.World.CameraFOV
     end
 
-    -- Auto-Loot nearby ProximityPrompts
     if Config.World.AutoLoot and Env.FirePrompt and root and (os.clock() - Runtime.LastLootTick > 0.2) then
         Runtime.LastLootTick = os.clock()
         for prompt, _ in pairs(Runtime.PromptCache) do
@@ -883,9 +1235,7 @@ end
 connect(UserInputService.JumpRequest, function()
     if Config.Movement.InfJump then
         local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-        if hum then
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        end
+        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
     end
 end)
 
@@ -894,7 +1244,7 @@ end)
 -- ============================================================================
 local function serializeConfig()
     local payload = {
-        Settings = { SafeMode = Config.Settings.SafeMode },
+        Settings = Config.Settings,
         Combat = Config.Combat,
         Visuals = Config.Visuals,
         World = Config.World,
@@ -925,7 +1275,8 @@ local function applyDecodedTable(dst, src)
             if type(v) == "table" and v.__type == "Color3" then
                 dst[k] = Color3.new(v.r, v.g, v.b)
             elseif type(v) == "table" and v.__type == "EnumItem" then
-                local ok, enumObj = pcall(function() return Enum[v.enum][v.name] end)
+                local enumName = tostring(v.enum):gsub("Enum%.", "")
+                local ok, enumObj = pcall(function() return Enum[enumName][v.name] end)
                 if ok and enumObj then dst[k] = enumObj end
             elseif type(v) == "table" and type(dst[k]) == "table" then
                 applyDecodedTable(dst[k], v)
@@ -938,9 +1289,7 @@ end
 
 local function saveConfigFile(name)
     if not Env.WriteFile then return false end
-    local path = CONFIG_DIR .. "/" .. name .. ".json"
-    local ok = pcall(Env.WriteFile, path, serializeConfig())
-    return ok
+    return pcall(Env.WriteFile, CONFIG_DIR .. "/" .. name .. ".json", serializeConfig())
 end
 
 local function loadConfigFile(name)
@@ -956,7 +1305,7 @@ local function loadConfigFile(name)
 end
 
 -- ============================================================================
--- UI FRAMEWORK
+-- CLEAN MODERN UI FRAMEWORK
 -- ============================================================================
 local GuiRoot = Instance.new("ScreenGui")
 GuiRoot.Name = "DegradeSuiteUI"
@@ -964,9 +1313,12 @@ GuiRoot.ResetOnSpawn = false
 GuiRoot.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
 local hui = Env.GetHui and Env.GetHui()
-local parentOk = pcall(function() GuiRoot.Parent = hui or CoreGui end)
-if not parentOk then
+if not pcall(function() GuiRoot.Parent = hui or CoreGui end) then
     GuiRoot.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function tween(inst, props, dur)
+    TweenService:Create(inst, TweenInfo.new(dur or 0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
 end
 
 local function makeCorner(inst, r)
@@ -979,6 +1331,7 @@ local function makeStroke(inst, color, thickness)
     local s = Instance.new("UIStroke")
     s.Color = color or Config.UI.Border
     s.Thickness = thickness or 1
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     s.Parent = inst
     return s
 end
@@ -986,17 +1339,25 @@ end
 local function notify(title, text, duration)
     task.spawn(function()
         local toast = Instance.new("Frame")
-        toast.Size = UDim2.new(0, 270, 0, 54)
-        toast.Position = UDim2.new(1, -285, 1, -72)
+        toast.Size = UDim2.new(0, 285, 0, 56)
+        toast.Position = UDim2.new(1, 20, 1, -74)
         toast.BackgroundColor3 = Config.UI.Panel
         toast.BorderSizePixel = 0
         toast.Parent = GuiRoot
-        makeCorner(toast, 6)
+        makeCorner(toast, 8)
         makeStroke(toast, Config.UI.Accent, 1)
 
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(0, 3, 1, -14)
+        bar.Position = UDim2.new(0, 7, 0, 7)
+        bar.BackgroundColor3 = Config.UI.Accent
+        bar.BorderSizePixel = 0
+        bar.Parent = toast
+        makeCorner(bar, 2)
+
         local t1 = Instance.new("TextLabel")
-        t1.Size = UDim2.new(1, -16, 0, 20)
-        t1.Position = UDim2.new(0, 8, 0, 6)
+        t1.Size = UDim2.new(1, -24, 0, 18)
+        t1.Position = UDim2.new(0, 16, 0, 8)
         t1.BackgroundTransparency = 1
         t1.Font = Enum.Font.GothamBold
         t1.TextSize = 13
@@ -1006,8 +1367,8 @@ local function notify(title, text, duration)
         t1.Parent = toast
 
         local t2 = Instance.new("TextLabel")
-        t2.Size = UDim2.new(1, -16, 0, 18)
-        t2.Position = UDim2.new(0, 8, 0, 26)
+        t2.Size = UDim2.new(1, -24, 0, 18)
+        t2.Position = UDim2.new(0, 16, 0, 28)
         t2.BackgroundTransparency = 1
         t2.Font = Enum.Font.Gotham
         t2.TextSize = 11
@@ -1016,97 +1377,147 @@ local function notify(title, text, duration)
         t2.Text = text
         t2.Parent = toast
 
+        tween(toast, { Position = UDim2.new(1, -300, 1, -74) }, 0.22)
         task.wait(duration or 3)
+        tween(toast, { Position = UDim2.new(1, 20, 1, -74) }, 0.22)
+        task.wait(0.25)
         pcall(function() toast:Destroy() end)
     end)
 end
 
+-- Compact Live Status Pill (top-center)
+local StatusHUD = Instance.new("Frame")
+StatusHUD.Size = UDim2.new(0, 320, 0, 26)
+StatusHUD.Position = UDim2.new(0.5, -160, 0, 8)
+StatusHUD.BackgroundColor3 = Config.UI.Bg
+StatusHUD.BackgroundTransparency = 0.15
+StatusHUD.BorderSizePixel = 0
+StatusHUD.Visible = Config.UI.ShowStatusHUD
+StatusHUD.Parent = GuiRoot
+makeCorner(StatusHUD, 13)
+makeStroke(StatusHUD, Config.UI.Border, 1)
+
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, -16, 1, 0)
+StatusLabel.Position = UDim2.new(0, 8, 0, 0)
+StatusLabel.BackgroundTransparency = 1
+StatusLabel.Font = Enum.Font.GothamSemibold
+StatusLabel.TextSize = 11
+StatusLabel.TextColor3 = Config.UI.Text
+StatusLabel.Text = "DEGRADE // READY"
+StatusLabel.Parent = StatusHUD
+
+-- Main Window
 local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.new(0, 620, 0, 420)
-MainFrame.Position = UDim2.new(0.5, -310, 0.5, -210)
+MainFrame.Size = UDim2.new(0, 680, 0, 460)
+MainFrame.Position = UDim2.new(0.5, -340, 0.5, -230)
 MainFrame.BackgroundColor3 = Config.UI.Bg
 MainFrame.BorderSizePixel = 0
 MainFrame.Active = true
 MainFrame.Draggable = true
 MainFrame.Parent = GuiRoot
-makeCorner(MainFrame, 8)
+makeCorner(MainFrame, 10)
 makeStroke(MainFrame, Config.UI.Border, 1)
 
+-- Header
 local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 38)
-Header.BackgroundColor3 = Config.UI.Panel
+Header.Size = UDim2.new(1, 0, 0, 44)
+Header.BackgroundColor3 = Config.UI.Sidebar
 Header.BorderSizePixel = 0
 Header.Parent = MainFrame
-makeCorner(Header, 8)
+makeCorner(Header, 10)
+
+local HeaderFix = Instance.new("Frame")
+HeaderFix.Size = UDim2.new(1, 0, 0, 10)
+HeaderFix.Position = UDim2.new(0, 0, 1, -10)
+HeaderFix.BackgroundColor3 = Config.UI.Sidebar
+HeaderFix.BorderSizePixel = 0
+HeaderFix.Parent = Header
+
+local AccentDot = Instance.new("Frame")
+AccentDot.Size = UDim2.new(0, 8, 0, 8)
+AccentDot.Position = UDim2.new(0, 16, 0.5, -4)
+AccentDot.BackgroundColor3 = Config.UI.Accent
+AccentDot.BorderSizePixel = 0
+AccentDot.Parent = Header
+makeCorner(AccentDot, 4)
 
 local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Size = UDim2.new(0, 280, 1, 0)
-TitleLabel.Position = UDim2.new(0, 14, 0, 0)
+TitleLabel.Size = UDim2.new(0, 260, 1, 0)
+TitleLabel.Position = UDim2.new(0, 32, 0, 0)
 TitleLabel.BackgroundTransparency = 1
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 14
 TitleLabel.TextColor3 = Config.UI.Text
 TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-TitleLabel.Text = "DEGRADE // SUITE"
+TitleLabel.Text = "DEGRADE  //  SUITE"
 TitleLabel.Parent = Header
 
 local SafeBadge = Instance.new("TextLabel")
-SafeBadge.Size = UDim2.new(0, 140, 0, 22)
-SafeBadge.Position = UDim2.new(1, -152, 0.5, -11)
+SafeBadge.Size = UDim2.new(0, 118, 0, 24)
+SafeBadge.Position = UDim2.new(1, -132, 0.5, -12)
 SafeBadge.BackgroundColor3 = Config.UI.Card
-SafeBadge.Font = Enum.Font.GothamSemibold
-SafeBadge.TextSize = 11
-SafeBadge.TextColor3 = Color3.fromRGB(95, 220, 145)
+SafeBadge.Font = Enum.Font.GothamBold
+SafeBadge.TextSize = 10
+SafeBadge.TextColor3 = Config.UI.Good
 SafeBadge.Text = "SAFE MODE: ON"
 SafeBadge.Parent = Header
-makeCorner(SafeBadge, 4)
+makeCorner(SafeBadge, 6)
+makeStroke(SafeBadge, Config.UI.Border, 1)
 
+-- Sidebar
 local Sidebar = Instance.new("Frame")
-Sidebar.Size = UDim2.new(0, 130, 1, -46)
-Sidebar.Position = UDim2.new(0, 8, 0, 42)
-Sidebar.BackgroundColor3 = Config.UI.Panel
+Sidebar.Size = UDim2.new(0, 146, 1, -56)
+Sidebar.Position = UDim2.new(0, 10, 0, 50)
+Sidebar.BackgroundColor3 = Config.UI.Sidebar
 Sidebar.BorderSizePixel = 0
 Sidebar.Parent = MainFrame
-makeCorner(Sidebar, 6)
+makeCorner(Sidebar, 8)
+makeStroke(Sidebar, Config.UI.Border, 1)
 
 local SideList = Instance.new("UIListLayout")
-SideList.Padding = UDim.new(0, 4)
+SideList.Padding = UDim.new(0, 5)
 SideList.Parent = Sidebar
 
 local SidePad = Instance.new("UIPadding")
-SidePad.PaddingTop = UDim.new(0, 8)
-SidePad.PaddingLeft = UDim.new(0, 6)
-SidePad.PaddingRight = UDim.new(0, 6)
+SidePad.PaddingTop = UDim.new(0, 10)
+SidePad.PaddingLeft = UDim.new(0, 8)
+SidePad.PaddingRight = UDim.new(0, 8)
 SidePad.Parent = Sidebar
 
+-- Content Holder
 local ContentHolder = Instance.new("Frame")
-ContentHolder.Size = UDim2.new(1, -154, 1, -46)
-ContentHolder.Position = UDim2.new(0, 146, 0, 42)
+ContentHolder.Size = UDim2.new(1, -174, 1, -56)
+ContentHolder.Position = UDim2.new(0, 164, 0, 50)
 ContentHolder.BackgroundColor3 = Config.UI.Panel
 ContentHolder.BorderSizePixel = 0
 ContentHolder.Parent = MainFrame
-makeCorner(ContentHolder, 6)
+makeCorner(ContentHolder, 8)
+makeStroke(ContentHolder, Config.UI.Border, 1)
 
 local Tabs = {}
 local ActiveTab = nil
+local UIRefreshers = {}
 
 local function createTab(name)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 30)
+    btn.Size = UDim2.new(1, 0, 0, 32)
     btn.BackgroundColor3 = Config.UI.Card
     btn.Font = Enum.Font.GothamSemibold
     btn.TextSize = 12
     btn.TextColor3 = Config.UI.SubText
-    btn.Text = name
+    btn.Text = "  " .. name
+    btn.TextXAlignment = Enum.TextXAlignment.Left
     btn.AutoButtonColor = false
     btn.Parent = Sidebar
-    makeCorner(btn, 5)
+    makeCorner(btn, 6)
 
     local page = Instance.new("ScrollingFrame")
-    page.Size = UDim2.new(1, -12, 1, -12)
-    page.Position = UDim2.new(0, 6, 0, 6)
+    page.Size = UDim2.new(1, -14, 1, -14)
+    page.Position = UDim2.new(0, 7, 0, 7)
     page.BackgroundTransparency = 1
     page.ScrollBarThickness = 3
+    page.ScrollBarImageColor3 = Config.UI.Accent
     page.CanvasSize = UDim2.new(0, 0, 0, 0)
     page.AutomaticCanvasSize = Enum.AutomaticSize.Y
     page.Visible = false
@@ -1116,13 +1527,20 @@ local function createTab(name)
     layout.Padding = UDim.new(0, 6)
     layout.Parent = page
 
+    local pad = Instance.new("UIPadding")
+    pad.PaddingRight = UDim.new(0, 6)
+    pad.Parent = page
+
     Tabs[name] = { Button = btn, Page = page }
 
     btn.MouseButton1Click:Connect(function()
         for tName, tObj in pairs(Tabs) do
-            tObj.Page.Visible = (tName == name)
-            tObj.Button.TextColor3 = (tName == name) and Config.UI.Text or Config.UI.SubText
-            tObj.Button.BackgroundColor3 = (tName == name) and Config.UI.Accent or Config.UI.Card
+            local sel = (tName == name)
+            tObj.Page.Visible = sel
+            tween(tObj.Button, {
+                BackgroundColor3 = sel and Config.UI.Accent or Config.UI.Card,
+                TextColor3 = sel and Config.UI.Text or Config.UI.SubText,
+            }, 0.14)
         end
         ActiveTab = name
     end)
@@ -1137,40 +1555,67 @@ local function createTab(name)
     return page
 end
 
+local function addSection(page, title)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 22)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextColor3 = Config.UI.Accent
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = "  " .. string.upper(title)
+    lbl.Parent = page
+end
+
 local function addToggle(page, label, tbl, key, unsafe, onChange)
     local row = Instance.new("TextButton")
-    row.Size = UDim2.new(1, -6, 0, 30)
+    row.Size = UDim2.new(1, 0, 0, 34)
     row.BackgroundColor3 = Config.UI.Card
     row.Text = ""
     row.AutoButtonColor = false
     row.Parent = page
-    makeCorner(row, 5)
+    makeCorner(row, 6)
+    makeStroke(row, Config.UI.Border, 1)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -50, 1, 0)
-    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.Size = UDim2.new(1, -60, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 12
     lbl.TextColor3 = unsafe and Config.UI.Warn or Config.UI.Text
     lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Text = unsafe and (label .. " [UNSAFE]") or label
+    lbl.Text = unsafe and (label .. "  [UNSAFE]") or label
     lbl.Parent = row
 
     local pill = Instance.new("Frame")
-    pill.Size = UDim2.new(0, 32, 0, 16)
-    pill.Position = UDim2.new(1, -42, 0.5, -8)
+    pill.Size = UDim2.new(0, 36, 0, 18)
+    pill.Position = UDim2.new(1, -48, 0.5, -9)
     pill.BackgroundColor3 = tbl[key] and Config.UI.Accent or Config.UI.Bg
+    pill.BorderSizePixel = 0
     pill.Parent = row
-    makeCorner(pill, 8)
+    makeCorner(pill, 9)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 12, 0, 12)
+    knob.Position = tbl[key] and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
+    knob.BackgroundColor3 = Config.UI.Text
+    knob.BorderSizePixel = 0
+    knob.Parent = pill
+    makeCorner(knob, 6)
 
     local function refresh()
-        pill.BackgroundColor3 = tbl[key] and Config.UI.Accent or Config.UI.Bg
+        local on = tbl[key] == true
+        tween(pill, { BackgroundColor3 = on and Config.UI.Accent or Config.UI.Bg }, 0.14)
+        tween(knob, { Position = on and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6) }, 0.14)
     end
+    table.insert(UIRefreshers, refresh)
 
+    row.MouseEnter:Connect(function() tween(row, { BackgroundColor3 = Config.UI.CardHover }, 0.12) end)
+    row.MouseLeave:Connect(function() tween(row, { BackgroundColor3 = Config.UI.Card }, 0.12) end)
     row.MouseButton1Click:Connect(function()
         if unsafe and Config.Settings.SafeMode then
-            notify("Safe Mode", "Disable Safe Mode in Config to enable " .. label, 2.5)
+            notify("Safe Mode Active", "Turn off Safe Mode in Config to enable " .. label, 2.5)
             return
         end
         tbl[key] = not tbl[key]
@@ -1182,25 +1627,37 @@ end
 
 local function addSlider(page, label, tbl, key, minVal, maxVal, step)
     local box = Instance.new("Frame")
-    box.Size = UDim2.new(1, -6, 0, 42)
+    box.Size = UDim2.new(1, 0, 0, 46)
     box.BackgroundColor3 = Config.UI.Card
     box.Parent = page
-    makeCorner(box, 5)
+    makeCorner(box, 6)
+    makeStroke(box, Config.UI.Border, 1)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -20, 0, 18)
-    lbl.Position = UDim2.new(0, 10, 0, 3)
+    lbl.Size = UDim2.new(1, -24, 0, 18)
+    lbl.Position = UDim2.new(0, 12, 0, 5)
     lbl.BackgroundTransparency = 1
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 11
     lbl.TextColor3 = Config.UI.Text
     lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Text = string.format("%s: %s", label, tostring(tbl[key]))
+    lbl.Text = label
     lbl.Parent = box
 
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size = UDim2.new(0, 60, 0, 18)
+    valLbl.Position = UDim2.new(1, -72, 0, 5)
+    valLbl.BackgroundTransparency = 1
+    valLbl.Font = Enum.Font.GothamBold
+    valLbl.TextSize = 11
+    valLbl.TextColor3 = Config.UI.Accent
+    valLbl.TextXAlignment = Enum.TextXAlignment.Right
+    valLbl.Text = tostring(tbl[key])
+    valLbl.Parent = box
+
     local track = Instance.new("TextButton")
-    track.Size = UDim2.new(1, -20, 0, 8)
-    track.Position = UDim2.new(0, 10, 0, 26)
+    track.Size = UDim2.new(1, -24, 0, 7)
+    track.Position = UDim2.new(0, 12, 0, 30)
     track.BackgroundColor3 = Config.UI.Bg
     track.Text = ""
     track.AutoButtonColor = false
@@ -1214,14 +1671,19 @@ local function addSlider(page, label, tbl, key, minVal, maxVal, step)
     fill.Parent = track
     makeCorner(fill, 4)
 
+    local function refresh()
+        fill.Size = UDim2.new(math.clamp((tbl[key] - minVal) / (maxVal - minVal), 0, 1), 0, 1, 0)
+        valLbl.Text = tostring(tbl[key])
+    end
+    table.insert(UIRefreshers, refresh)
+
     local dragging = false
     local function setFromX(x)
         local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
         local raw = minVal + (maxVal - minVal) * rel
         local stepped = math.floor((raw / (step or 1)) + 0.5) * (step or 1)
         tbl[key] = math.clamp(stepped, minVal, maxVal)
-        fill.Size = UDim2.new(math.clamp((tbl[key] - minVal) / (maxVal - minVal), 0, 1), 0, 1, 0)
-        lbl.Text = string.format("%s: %s", label, tostring(tbl[key]))
+        refresh()
     end
 
     track.InputBegan:Connect(function(inp)
@@ -1236,91 +1698,188 @@ local function addSlider(page, label, tbl, key, minVal, maxVal, step)
         end
     end)
     connect(UserInputService.InputEnded, function(inp)
-        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = false
-        end
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
     end)
 end
 
 local function addCycle(page, label, tbl, key, options)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -6, 0, 30)
+    btn.Size = UDim2.new(1, 0, 0, 34)
     btn.BackgroundColor3 = Config.UI.Card
-    btn.Font = Enum.Font.Gotham
-    btn.TextSize = 12
-    btn.TextColor3 = Config.UI.Text
-    btn.Text = string.format("%s: %s", label, tostring(tbl[key]))
+    btn.Text = ""
+    btn.AutoButtonColor = false
     btn.Parent = page
-    makeCorner(btn, 5)
+    makeCorner(btn, 6)
+    makeStroke(btn, Config.UI.Border, 1)
 
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.6, 0, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextColor3 = Config.UI.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = label
+    lbl.Parent = btn
+
+    local val = Instance.new("TextLabel")
+    val.Size = UDim2.new(0.35, -12, 1, 0)
+    val.Position = UDim2.new(0.65, 0, 0, 0)
+    val.BackgroundTransparency = 1
+    val.Font = Enum.Font.GothamBold
+    val.TextSize = 11
+    val.TextColor3 = Config.UI.Accent
+    val.TextXAlignment = Enum.TextXAlignment.Right
+    val.Text = tostring(tbl[key])
+    val.Parent = btn
+
+    table.insert(UIRefreshers, function() val.Text = tostring(tbl[key]) end)
+
+    btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = Config.UI.CardHover }, 0.12) end)
+    btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = Config.UI.Card }, 0.12) end)
     btn.MouseButton1Click:Connect(function()
         local idx = 1
         for i, v in ipairs(options) do
             if v == tbl[key] then idx = i break end
         end
         tbl[key] = options[(idx % #options) + 1]
-        btn.Text = string.format("%s: %s", label, tostring(tbl[key]))
+        val.Text = tostring(tbl[key])
     end)
 end
 
-local function addButton(page, label, fn)
+local function addKeybind(page, label, tbl, key, onTrigger)
+    local row = Instance.new("TextButton")
+    row.Size = UDim2.new(1, 0, 0, 34)
+    row.BackgroundColor3 = Config.UI.Card
+    row.Text = ""
+    row.AutoButtonColor = false
+    row.Parent = page
+    makeCorner(row, 6)
+    makeStroke(row, Config.UI.Border, 1)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.65, 0, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextColor3 = Config.UI.Text
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = label
+    lbl.Parent = row
+
+    local pill = Instance.new("TextLabel")
+    pill.Size = UDim2.new(0, 88, 0, 22)
+    pill.Position = UDim2.new(1, -100, 0.5, -11)
+    pill.BackgroundColor3 = Config.UI.Bg
+    pill.Font = Enum.Font.GothamBold
+    pill.TextSize = 11
+    pill.TextColor3 = Config.UI.Accent
+    pill.Text = keyToString(tbl[key])
+    pill.Parent = row
+    makeCorner(pill, 5)
+
+    table.insert(UIRefreshers, function() pill.Text = keyToString(tbl[key]) end)
+
+    row.MouseButton1Click:Connect(function()
+        pill.Text = "..."
+        Runtime.ListeningBind = function(input)
+            if input.KeyCode == Enum.KeyCode.Escape then
+                tbl[key] = nil
+            elseif input.KeyCode ~= Enum.KeyCode.Unknown then
+                tbl[key] = input.KeyCode
+            elseif input.UserInputType == Enum.UserInputType.MouseButton2 or input.UserInputType == Enum.UserInputType.MouseButton3 then
+                tbl[key] = input.UserInputType
+            end
+            pill.Text = keyToString(tbl[key])
+            Runtime.ListeningBind = nil
+        end
+    end)
+
+    if onTrigger then
+        table.insert(Runtime.BindCallbacks, function(input)
+            if tbl[key] and (input.KeyCode == tbl[key] or input.UserInputType == tbl[key]) then
+                onTrigger()
+            end
+        end)
+    end
+end
+
+local function addButton(page, label, fn, danger)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -6, 0, 30)
-    btn.BackgroundColor3 = Config.UI.Accent
-    btn.Font = Enum.Font.GothamSemibold
+    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.BackgroundColor3 = danger and Config.UI.AccentDim or Config.UI.Accent
+    btn.Font = Enum.Font.GothamBold
     btn.TextSize = 12
     btn.TextColor3 = Config.UI.Text
     btn.Text = label
+    btn.AutoButtonColor = false
     btn.Parent = page
-    makeCorner(btn, 5)
+    makeCorner(btn, 6)
     btn.MouseButton1Click:Connect(function() pcall(fn) end)
 end
 
 -- Build Tabs
 local tabCombat = createTab("Combat")
+addSection(tabCombat, "Targeting")
 addToggle(tabCombat, "Targeting Enabled", Config.Combat, "Enabled")
 addCycle(tabCombat, "Mode", Config.Combat, "Mode", { "Camera", "Mouse", "Hook" })
 addCycle(tabCombat, "Activation", Config.Combat, "Activation", { "Hold", "Toggle" })
+addKeybind(tabCombat, "Lock Key", Config.Combat, "LockKey")
 addCycle(tabCombat, "Target Bone", Config.Combat, "TargetBone", { "Head", "UpperTorso", "HumanoidRootPart", "Closest" })
 addToggle(tabCombat, "Target Players", Config.Combat, "TargetPlayers")
 addToggle(tabCombat, "Target NPCs", Config.Combat, "TargetNPCs")
+addToggle(tabCombat, "Target Sleepers", Config.Combat, "TargetSleepers")
 addToggle(tabCombat, "Team Check", Config.Combat, "TeamCheck")
-addToggle(tabCombat, "Visible Check", Config.Combat, "VisibleCheck")
+addToggle(tabCombat, "Visibility Check", Config.Combat, "VisibleCheck")
 addToggle(tabCombat, "Ignore Downed", Config.Combat, "IgnoreDowned")
-addToggle(tabCombat, "Show FOV Circle", Config.Combat, "ShowFOV")
-addSlider(tabCombat, "FOV Radius", Config.Combat, "FOV", 20, 500, 5)
+addToggle(tabCombat, "Velocity Prediction", Config.Combat, "Prediction")
+addSlider(tabCombat, "Projectile Speed", Config.Combat, "ProjectileSpeed", 250, 3000, 50)
+addSlider(tabCombat, "FOV Radius", Config.Combat, "FOV", 25, 500, 5)
 addSlider(tabCombat, "Smoothness", Config.Combat, "Smoothness", 1, 20, 1)
 addSlider(tabCombat, "Max Distance", Config.Combat, "MaxDistance", 50, 1500, 25)
-addToggle(tabCombat, "Velocity Prediction", Config.Combat, "Prediction")
-addSlider(tabCombat, "Projectile Speed", Config.Combat, "ProjectileSpeed", 200, 3000, 50)
+addToggle(tabCombat, "Show FOV Circle", Config.Combat, "ShowFOV")
+addToggle(tabCombat, "Fill FOV Circle", Config.Combat, "FOVFilled")
+addToggle(tabCombat, "Target Snapline", Config.Combat, "TargetLine")
+addToggle(tabCombat, "Triggerbot", Config.Combat, "Triggerbot")
+addSection(tabCombat, "Weapon")
 addToggle(tabCombat, "No Recoil", Config.Combat, "NoRecoil", true)
 addToggle(tabCombat, "No Spread", Config.Combat, "NoSpread", true)
 addToggle(tabCombat, "Fast Reload", Config.Combat, "FastReload", true)
 
 local tabVisuals = createTab("Visuals")
+addSection(tabVisuals, "Entities")
 addToggle(tabVisuals, "Overlay Enabled", Config.Visuals, "Enabled")
-addToggle(tabVisuals, "Team Check", Config.Visuals, "TeamCheck")
+addToggle(tabVisuals, "Show Players", Config.Visuals, "ShowPlayers")
 addToggle(tabVisuals, "Show NPCs", Config.Visuals, "ShowNPCs")
+addToggle(tabVisuals, "Show Sleepers", Config.Visuals, "ShowSleepers")
+addToggle(tabVisuals, "Team Check", Config.Visuals, "TeamCheck")
 addSlider(tabVisuals, "Max Distance", Config.Visuals, "MaxDistance", 100, 2000, 50)
-addToggle(tabVisuals, "Boxes", Config.Visuals, "Boxes")
+addSlider(tabVisuals, "Sleeper Max Distance", Config.Visuals, "SleeperMaxDistance", 50, 1200, 25)
+addSection(tabVisuals, "Style")
+addCycle(tabVisuals, "Box Style", Config.Visuals, "BoxStyle", { "Corner", "Full", "Off" })
 addToggle(tabVisuals, "Names", Config.Visuals, "Names")
 addToggle(tabVisuals, "Distance", Config.Visuals, "Distance")
 addToggle(tabVisuals, "Health Bar", Config.Visuals, "HealthBar")
 addToggle(tabVisuals, "Held Weapon", Config.Visuals, "Weapon")
+addToggle(tabVisuals, "Skeleton", Config.Visuals, "Skeleton")
 addToggle(tabVisuals, "Head Dot", Config.Visuals, "HeadDot")
 addToggle(tabVisuals, "Snaplines", Config.Visuals, "Snaplines")
 addToggle(tabVisuals, "Chams (Highlight)", Config.Visuals, "Chams")
 addToggle(tabVisuals, "Custom Crosshair", Config.Visuals, "Crosshair")
 
 local tabWorld = createTab("World")
-addToggle(tabWorld, "Loot Overlay", Config.World, "LootESP")
-addSlider(tabWorld, "Loot Max Distance", Config.World, "LootMaxDistance", 50, 1000, 25)
+addSection(tabWorld, "Containers & Nodes")
+addToggle(tabWorld, "Loot / Box Overlay", Config.World, "LootESP")
+addToggle(tabWorld, "Ore / Node Overlay", Config.World, "OreESP")
 addToggle(tabWorld, "Extract Overlay", Config.World, "ExtractESP")
+addToggle(tabWorld, "Anti-Overlap Labels", Config.World, "DeclutterLabels")
+addSlider(tabWorld, "World Max Distance", Config.World, "LootMaxDistance", 50, 800, 25)
+addSection(tabWorld, "Interaction & Lighting")
 addToggle(tabWorld, "Instant Interact", Config.World, "InstantInteract", false, function(on)
     for prompt, meta in pairs(Runtime.PromptCache) do
-        if prompt.Parent then
-            pcall(function() prompt.HoldDuration = on and 0 or meta.OrigHold end)
-        end
+        if prompt.Parent then pcall(function() prompt.HoldDuration = on and 0 or meta.OrigHold end) end
     end
 end)
 addToggle(tabWorld, "Auto Loot Nearby", Config.World, "AutoLoot")
@@ -1340,46 +1899,76 @@ addToggle(tabWorld, "Custom Camera FOV", Config.World, "CustomFOV", false, funct
     if not on and Camera then Camera.FieldOfView = Runtime.OriginalFOV end
 end)
 addSlider(tabWorld, "Camera FOV", Config.World, "CameraFOV", 50, 120, 1)
-addToggle(tabWorld, "Hold Z to Zoom", Config.World, "ZoomHold")
+addToggle(tabWorld, "Zoom on Hold", Config.World, "ZoomHold")
+addKeybind(tabWorld, "Zoom Key", Config.World, "ZoomKey")
 addSlider(tabWorld, "Zoom FOV", Config.World, "ZoomFOV", 15, 65, 1)
 
 local tabMove = createTab("Movement")
+addSection(tabMove, "Wall Phase & Noclip")
+local refreshNoclipUI = addToggle(tabMove, "Noclip (Walk Through Buildings)", Config.Movement, "Noclip", false, function(on)
+    if not on then
+        restorePhasedParts()
+        restoreNoclipCharacter()
+    end
+end)
+addKeybind(tabMove, "Noclip Toggle Key", Config.Movement, "NoclipKey", function()
+    Config.Movement.Noclip = not Config.Movement.Noclip
+    if not Config.Movement.Noclip then
+        restorePhasedParts()
+        restoreNoclipCharacter()
+    end
+    refreshNoclipUI()
+    notify("Noclip", Config.Movement.Noclip and ("ON (" .. Config.Movement.NoclipMode .. ")") or "OFF", 1.8)
+end)
+addCycle(tabMove, "Noclip Mode", Config.Movement, "NoclipMode", { "SmartPhase", "Full", "CFrameStep" })
+addToggle(tabMove, "Ghost Phased Walls", Config.Movement, "GhostWalls")
+addSection(tabMove, "Flight & Speed")
+local refreshFlyUI = addToggle(tabMove, "Fly", Config.Movement, "Fly")
+addKeybind(tabMove, "Fly Toggle Key", Config.Movement, "FlyKey", function()
+    Config.Movement.Fly = not Config.Movement.Fly
+    refreshFlyUI()
+    notify("Fly", Config.Movement.Fly and "ON" or "OFF", 1.8)
+end)
+addSlider(tabMove, "Fly Speed", Config.Movement, "FlySpeed", 16, 160, 4)
 addToggle(tabMove, "WalkSpeed Override", Config.Movement, "SpeedEnabled")
 addSlider(tabMove, "WalkSpeed", Config.Movement, "WalkSpeed", 16, 65, 1)
 addToggle(tabMove, "JumpPower Override", Config.Movement, "JumpEnabled")
 addSlider(tabMove, "JumpPower", Config.Movement, "JumpPower", 50, 140, 5)
 addToggle(tabMove, "Infinite Jump", Config.Movement, "InfJump")
-addToggle(tabMove, "Noclip", Config.Movement, "Noclip", true)
-addToggle(tabMove, "Fly", Config.Movement, "Fly", true)
-addSlider(tabMove, "Fly Speed", Config.Movement, "FlySpeed", 16, 150, 4)
 
 local tabConfig = createTab("Config")
-addToggle(tabConfig, "Safe Mode (Blocks Unsafe Hooks/GC)", Config.Settings, "SafeMode", false, function(on)
+addSection(tabConfig, "Safety & UI")
+addToggle(tabConfig, "Safe Mode (Blocks Hooks/GC)", Config.Settings, "SafeMode", false, function(on)
     SafeBadge.Text = on and "SAFE MODE: ON" or "SAFE MODE: OFF"
-    SafeBadge.TextColor3 = on and Color3.fromRGB(95, 220, 145) or Config.UI.Warn
+    SafeBadge.TextColor3 = on and Config.UI.Good or Config.UI.Warn
     if on then
         Config.Combat.NoRecoil = false
         Config.Combat.NoSpread = false
         Config.Combat.FastReload = false
-        Config.Movement.Noclip = false
-        Config.Movement.Fly = false
         if Config.Combat.Mode == "Hook" then Config.Combat.Mode = "Camera" end
+        for _, fn in ipairs(UIRefreshers) do pcall(fn) end
     end
 end)
+addToggle(tabConfig, "Top Status Pill", Config.UI, "ShowStatusHUD", false, function(on)
+    StatusHUD.Visible = on
+end)
+addKeybind(tabConfig, "Menu Toggle Key", Config.UI, "ToggleKey")
 addToggle(tabConfig, "Staff Detector", Config.Misc, "StaffDetector")
 addToggle(tabConfig, "Unload on Staff Join", Config.Misc, "UnloadOnStaff")
-addButton(tabConfig, "Save Config (default)", function()
+addSection(tabConfig, "Profiles")
+addButton(tabConfig, "Save Profile (default)", function()
     if saveConfigFile(Config.Settings.ConfigName) then
         notify("Config", "Saved " .. Config.Settings.ConfigName .. ".json", 2.5)
     else
-        notify("Config", "File API unavailable on this executor", 2.5)
+        notify("Config", "File API unavailable", 2.5)
     end
 end)
-addButton(tabConfig, "Load Config (default)", function()
+addButton(tabConfig, "Load Profile (default)", function()
     if loadConfigFile(Config.Settings.ConfigName) then
+        for _, fn in ipairs(UIRefreshers) do pcall(fn) end
         notify("Config", "Loaded " .. Config.Settings.ConfigName .. ".json", 2.5)
     else
-        notify("Config", "Config not found or unreadable", 2.5)
+        notify("Config", "Profile not found", 2.5)
     end
 end)
 addButton(tabConfig, "Server Hop", function()
@@ -1387,7 +1976,7 @@ addButton(tabConfig, "Server Hop", function()
 end)
 addButton(tabConfig, "Unload Suite (End)", function()
     if _G.__DEGRADE_CLEANUP then _G.__DEGRADE_CLEANUP() end
-end)
+end, true)
 
 -- ============================================================================
 -- INPUT, STAFF DETECTOR, MAIN RENDER LOOP & CLEANUP
@@ -1406,6 +1995,10 @@ connect(Players.PlayerAdded, function(plr)
 end)
 
 connect(UserInputService.InputBegan, function(input, gameProcessed)
+    if Runtime.ListeningBind then
+        Runtime.ListeningBind(input)
+        return
+    end
     if input.UserInputType == Config.Combat.LockKey or input.KeyCode == Config.Combat.LockKey then
         Runtime.AimHolding = true
         if Config.Combat.Activation == "Toggle" then
@@ -1418,6 +2011,9 @@ connect(UserInputService.InputBegan, function(input, gameProcessed)
         MainFrame.Visible = Config.UI.Open
     elseif input.KeyCode == Enum.KeyCode.End then
         if _G.__DEGRADE_CLEANUP then _G.__DEGRADE_CLEANUP() end
+    end
+    for _, cb in ipairs(Runtime.BindCallbacks) do
+        pcall(cb, input)
     end
 end)
 
@@ -1442,6 +2038,12 @@ connect(RunService.RenderStepped, function()
         Runtime.Drawings.FOV.Radius = Config.Combat.FOV
         Runtime.Drawings.FOV.Color = Config.Combat.FOVColor
         Runtime.Drawings.FOV.Visible = Config.Combat.Enabled and Config.Combat.ShowFOV
+    end
+    if Runtime.Drawings.FOVFill then
+        Runtime.Drawings.FOVFill.Position = center
+        Runtime.Drawings.FOVFill.Radius = Config.Combat.FOV
+        Runtime.Drawings.FOVFill.Color = Config.Combat.FOVColor
+        Runtime.Drawings.FOVFill.Visible = Config.Combat.Enabled and Config.Combat.ShowFOV and Config.Combat.FOVFilled
     end
 
     -- Crosshair
@@ -1469,6 +2071,21 @@ connect(RunService.RenderStepped, function()
     local targetModel, targetPart = selectBestTarget()
     Runtime.CurrentTarget = targetPart
 
+    if Runtime.Drawings.TargetLine then
+        if Config.Combat.Enabled and Config.Combat.TargetLine and targetPart then
+            local sp, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
+            if onScreen and sp.Z > 0 then
+                Runtime.Drawings.TargetLine.From = center
+                Runtime.Drawings.TargetLine.To = Vector2.new(sp.X, sp.Y)
+                Runtime.Drawings.TargetLine.Visible = true
+            else
+                Runtime.Drawings.TargetLine.Visible = false
+            end
+        else
+            Runtime.Drawings.TargetLine.Visible = false
+        end
+    end
+
     if isAimActive() and targetPart and targetModel then
         local ent = Runtime.EntityCache[targetModel]
         local predPos = getPredictedPosition(targetPart, ent and ent.Root)
@@ -1486,14 +2103,30 @@ connect(RunService.RenderStepped, function()
         end
     end
 
+    if Config.Combat.Triggerbot and Config.Combat.Enabled and Env.Mouse1Click and targetPart and (os.clock() - Runtime.LastTriggerTick > 0.08) then
+        local sp, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
+        if onScreen and (Vector2.new(sp.X, sp.Y) - center).Magnitude <= 14 then
+            Runtime.LastTriggerTick = os.clock()
+            pcall(Env.Mouse1Click)
+        end
+    end
+
     updateEntityVisuals()
     updateWorldVisuals()
     updateMovementAndWorld()
 
-    if os.clock() - slowTick > 0.5 then
+    if os.clock() - slowTick > 0.45 then
         slowTick = os.clock()
         updateChams()
         applyWeaponMods()
+        if Config.UI.ShowStatusHUD then
+            local flags = {}
+            if Config.Movement.Noclip then table.insert(flags, "NOCLIP") end
+            if Config.Movement.Fly then table.insert(flags, "FLY") end
+            if Config.Combat.Enabled then table.insert(flags, "LOCK") end
+            if Config.Visuals.Enabled then table.insert(flags, "VIS") end
+            StatusLabel.Text = "DEGRADE  |  " .. (#flags > 0 and table.concat(flags, " · ") or "IDLE")
+        end
     end
 end)
 
@@ -1503,7 +2136,12 @@ _G.__DEGRADE_CLEANUP = function()
     for _, conn in ipairs(Runtime.Connections) do pcall(function() conn:Disconnect() end) end
     table.clear(Runtime.Connections)
 
+    restorePhasedParts()
+    restoreNoclipCharacter()
+
     removeDrawing(Runtime.Drawings.FOV)
+    removeDrawing(Runtime.Drawings.FOVFill)
+    removeDrawing(Runtime.Drawings.TargetLine)
     for _, l in ipairs(Runtime.Drawings.Crosshair) do removeDrawing(l) end
     for model in pairs(Runtime.Drawings.Entities) do unregisterEntity(model) end
     for inst in pairs(Runtime.Drawings.World) do unregisterWorld(inst) end
@@ -1518,4 +2156,4 @@ _G.__DEGRADE_CLEANUP = function()
     _G.__DEGRADE_CLEANUP = nil
 end
 
-notify("Degrade Suite", "Loaded on " .. tostring(Env.Executor) .. " | Safe Mode: ON", 4)
+notify("Degrade Suite v2", "Loaded | Noclip key: " .. keyToString(Config.Movement.NoclipKey), 4)
